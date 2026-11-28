@@ -74,6 +74,8 @@ struct Layer: Identifiable {
     var cx = 0.0, cy = 0.0, scale = 1.0, rot = 0.0
     var flipX = false, flipY = false
     var filters = Filters()
+    /// RawLab-style color (white balance, tone, 8-color HSL, look)
+    var grade = ColorSettings()
 
     // image
     /// Pixels of an image layer. Changing them drops `originalData`.

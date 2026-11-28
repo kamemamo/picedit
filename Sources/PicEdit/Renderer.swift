@@ -10,6 +10,9 @@ final class Renderer {
 
     let cs = CGColorSpace(name: CGColorSpace.sRGB)!
     lazy var ci = CIContext(options: [.workingColorSpace: cs, .outputColorSpace: cs])
+    /// linear-light context for the RawLab color engine (same working space RawLab develops in)
+    lazy var ciLinear = CIContext(options: [.workingFormat: CIFormat.RGBAh, .outputColorSpace: cs])
+    private var gradeCache: [Int: (src: ObjectIdentifier, g: ColorSettings, img: CGImage)] = [:]
 
     private var textCache: [Int: (key: String, img: CGImage)] = [:]
     private var filterCache: [Int: (src: ObjectIdentifier, f: Filters, img: CGImage)] = [:]
@@ -209,8 +212,21 @@ final class Renderer {
 
     // MARK: filters
 
-    func filtered(_ l: Layer) -> CGImage {
+    /// Source with the RawLab color settings applied (before the simple filters).
+    func graded(_ l: Layer) -> CGImage {
         let src = source(l)
+        if l.grade.isIdentity { return src }
+        let sid = ObjectIdentifier(src)
+        if let c = gradeCache[l.id], c.src == sid, c.g == l.grade { return c.img }
+        let input = CIImage(cgImage: src)
+        let out = ColorEngine.apply(l.grade, to: input).cropped(to: input.extent)
+        guard let img = ciLinear.createCGImage(out, from: input.extent, format: .RGBA8, colorSpace: cs) else { return src }
+        gradeCache[l.id] = (sid, l.grade, img)
+        return img
+    }
+
+    func filtered(_ l: Layer) -> CGImage {
+        let src = graded(l)
         if l.filters.isIdentity { return src }
         let sid = ObjectIdentifier(src)
         if let c = filterCache[l.id], c.src == sid, c.f == l.filters { return c.img }
@@ -293,7 +309,7 @@ final class Renderer {
     /// surroundings, and its filters / rotation / flip (but not opacity or blend mode).
     func thumb(_ l: Layer, docW: Int, docH: Int) -> CGImage {
         let src = source(l)
-        let key = "\(ObjectIdentifier(src).hashValue)|\(docW)x\(docH)|\(l.cx),\(l.cy),\(l.scale),\(l.rot),\(l.flipX),\(l.flipY)|\(l.filters)"
+        let key = "\(ObjectIdentifier(src).hashValue)|\(docW)x\(docH)|\(l.cx),\(l.cy),\(l.scale),\(l.rot),\(l.flipX),\(l.flipY)|\(l.filters)|\(l.grade)"
         if let c = thumbCache[l.id], c.key == key { return c.img }
         let k = min(88 / CGFloat(max(1, docW)), 64 / CGFloat(max(1, docH)))
         let W = max(1, Int((CGFloat(docW) * k).rounded())), H = max(1, Int((CGFloat(docH) * k).rounded()))

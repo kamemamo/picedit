@@ -33,6 +33,10 @@ final class EditorModel: ObservableObject {
     // document file
     @Published private(set) var fileURL: URL?
     @Published private(set) var isEdited = false
+    /// Looks saved by RawLab (~/Pictures/RawLab Library/Looks)
+    @Published private(set) var looks: [LookInfo] = LookLibrary.list()
+    func refreshLooks() { looks = LookLibrary.list() }
+
     @Published private(set) var recentFiles: [URL] = (UserDefaults.standard.stringArray(forKey: "recentFiles") ?? [])
         .map { URL(fileURLWithPath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
     private var savedSnapshotId: UUID?
@@ -426,7 +430,7 @@ final class EditorModel: ObservableObject {
         let a = layers[i]
         var nl = Layer(id: newId(), kind: .image, name: a.name + (remove ? " (切り取り)" : " (コピー)"))
         nl.image = renderRegion(a, r)
-        nl.cx = r.midX; nl.cy = r.midY; nl.opacity = a.opacity; nl.blend = a.blend; nl.filters = a.filters
+        nl.cx = r.midX; nl.cy = r.midY; nl.opacity = a.opacity; nl.blend = a.blend; nl.filters = a.filters; nl.grade = a.grade
         if remove { erase(&layers[i], r) }
         crop = nil; tool = .move
         addLayer(nl); commit()

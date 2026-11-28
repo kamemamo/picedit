@@ -206,7 +206,7 @@ struct LayerSections: View {
         }
         if kind == .text { TextSection() }
         TransformSection()
-        if kind == .image { AdjustSection() }
+        if kind == .image { GradeSection(); AdjustSection() }
     }
 }
 
@@ -471,5 +471,94 @@ struct CheckerBackground: View {
                 y += cell; row += 1
             }
         }
+    }
+}
+
+// MARK: RawLab color
+
+struct GradeSection: View {
+    @EnvironmentObject var m: EditorModel
+    @State private var range: ColorRange = .red
+
+    private var lookBinding: Binding<String?> {
+        Binding(get: { m.active?.grade.lookID }, set: { id in
+            let name = m.looks.first { $0.id == id }?.name
+            m.mutateActive(now: true) { $0.grade.lookID = id; $0.grade.lookName = name }
+        })
+    }
+
+    private func hsl(_ kp: WritableKeyPath<HSLValue, Double>) -> Binding<Double> {
+        let r = range
+        return Binding(get: { m.active?.grade.hsl[r][keyPath: kp] ?? 0 },
+                       set: { v in m.mutateActive { $0.grade.hsl[r][keyPath: kp] = v } })
+    }
+
+    private func swatch(_ r: ColorRange) -> Color { Color(.sRGB, red: r.swatch.r, green: r.swatch.g, blue: r.swatch.b) }
+
+    var body: some View {
+        PanelSection("カラー（RawLab）") {
+            Row("ルック") {
+                Picker("", selection: lookBinding) {
+                    Text("なし").tag(String?.none)
+                    if let id = m.active?.grade.lookID, !m.looks.contains(where: { $0.id == id }) {
+                        Text(m.active?.grade.lookName ?? "見つからないルック").tag(String?.some(id))
+                    }
+                    ForEach(m.looks) { Text($0.name).tag(String?.some($0.id)) }
+                }
+                .labelsHidden()
+                Button { m.refreshLooks() } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless).help("RawLab のルックを読み直す")
+            }
+            if let id = m.active?.grade.lookID {
+                HStack(spacing: 8) {
+                    if let t = LookLibrary.thumbnail(id) {
+                        Image(decorative: t, scale: 2).resizable().aspectRatio(contentMode: .fill)
+                            .frame(width: 48, height: 32).clipShape(RoundedRectangle(cornerRadius: 3))
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("見本：\(m.active?.grade.lookName ?? "")").font(.system(size: 11)).lineLimit(1)
+                        if !LookLibrary.exists(id) {
+                            Text("このルックが RawLab のライブラリに見つかりません").font(.system(size: 10.5)).foregroundStyle(.orange)
+                        }
+                    }
+                }
+                SliderRow("強さ %", m.lb(\.grade.lookStrength), 0...100)
+            } else if m.looks.isEmpty {
+                Text("RawLab で作ったルック（見本に合わせた色味）がここに出ます。").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+
+            SliderRow("露出 EV", m.lb(\.grade.exposure), -2.5...2.5, step: 0.05)
+            SliderRow("色温度 K", m.lb(\.grade.temperature), -5000...5000, step: 50)
+            SliderRow("色かぶり", m.lb(\.grade.tint), -60...60)
+            SliderRow("コントラスト", m.lb(\.grade.contrast).scaled(100), -100...100)
+            SliderRow("ハイライト", m.lb(\.grade.highlights).scaled(100), 0...100)
+            SliderRow("シャドウ", m.lb(\.grade.shadows).scaled(100), -100...100)
+            SliderRow("自然な彩度", m.lb(\.grade.vibrance).scaled(100), -100...100)
+
+            Text("色ごとの調整：\(range.title)").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 4)
+            HStack(spacing: 7) {
+                ForEach(ColorRange.allCases) { r in
+                    Button { range = r } label: {
+                        Circle().fill(swatch(r)).frame(width: 20, height: 20)
+                            .overlay(Circle().stroke(Color.white, lineWidth: range == r ? 2 : 0))
+                            .overlay(alignment: .topTrailing) {
+                                if m.active?.grade.hsl[r].isZero == false {
+                                    Circle().fill(Color.white).frame(width: 6, height: 6).offset(x: 2, y: -2)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .help(r.title)
+                }
+            }
+            SliderRow("色相 °", hsl(\.hue), -60...60)
+            SliderRow("彩度", hsl(\.saturation).scaled(100), -100...100)
+            SliderRow("明るさ", hsl(\.luminance).scaled(100), -100...100)
+            ButtonGrid(items: [
+                ("\(range.title)をリセット", { let r = range; m.mutateActive(now: true) { $0.grade.hsl[r] = HSLValue() } }),
+                ("カラーをすべてリセット", { m.mutateActive(now: true) { $0.grade = ColorSettings() } }),
+            ])
+        }
+        .onAppear { m.refreshLooks() }
     }
 }
