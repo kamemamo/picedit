@@ -30,6 +30,15 @@ final class EditorModel: ObservableObject {
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
 
+    // document file
+    @Published private(set) var fileURL: URL?
+    @Published private(set) var isEdited = false
+    @Published private(set) var recentFiles: [URL] = (UserDefaults.standard.stringArray(forKey: "recentFiles") ?? [])
+        .map { URL(fileURLWithPath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+    private var savedSnapshotId: UUID?
+    /// Set once the user has agreed to close (so quitting does not ask twice).
+    var closeConfirmed = false
+
     /// Bumped whenever anything that affects the rendered pixels changes.
     var contentVersion = 0
     var viewSize = CGSize(width: 900, height: 700)
@@ -42,7 +51,6 @@ final class EditorModel: ObservableObject {
 
     var activeIndex: Int? { layers.firstIndex { $0.id == activeId } }
     var active: Layer? { activeIndex.map { layers[$0] } }
-    var isDirty: Bool { hIndex > 0 || commitTask != nil }
 
     private func newId() -> Int { defer { uid += 1 }; return uid }
 
@@ -64,6 +72,7 @@ final class EditorModel: ObservableObject {
     func scheduleCommit() {
         commitTask?.cancel()
         canUndo = true
+        isEdited = true
         commitTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 450_000_000)
             if Task.isCancelled { return }
@@ -71,7 +80,16 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    private func updateUndo() { canUndo = hIndex > 0; canRedo = hIndex < history.count - 1 }
+    private func updateUndo() {
+        canUndo = hIndex > 0; canRedo = hIndex < history.count - 1
+        let current = history.indices.contains(hIndex) ? history[hIndex].id : nil
+        isEdited = hasDoc && (commitTask != nil || current != savedSnapshotId)
+    }
+
+    private func markSaved() {
+        savedSnapshotId = history.indices.contains(hIndex) ? history[hIndex].id : nil
+        updateUndo()
+    }
 
     private func restore(_ s: Snapshot) {
         let sizeChanged = s.w != docW || s.h != docH
@@ -159,7 +177,8 @@ final class EditorModel: ObservableObject {
         layers = []; activeId = nil; crop = nil; tool = .move
         history = []; hIndex = -1
         hasDoc = true
-        fit(); commit()
+        fileURL = nil
+        fit(); commit(); markSaved()
     }
 
     func addLayer(_ l: Layer) {
@@ -212,10 +231,11 @@ final class EditorModel: ObservableObject {
         wantsTextFocus = true
     }
 
-    func addImage(_ img: CGImage, name: String) {
+    func addImage(_ img: CGImage, name: String, original: Data? = nil) {
         if !hasDoc { newDoc(w: img.width, h: img.height, bg: nil) }
         var l = Layer(id: newId(), kind: .image, name: name)
         l.image = img
+        l.originalData = original
         l.cx = Double(docW) / 2; l.cy = Double(docH) / 2
         l.scale = min(1, Double(docW) / Double(img.width), Double(docH) / Double(img.height))
         addLayer(l)
@@ -429,8 +449,9 @@ final class EditorModel: ObservableObject {
 
     // MARK: files
 
-    func loadImage(url: URL) -> CGImage? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    /// Decodes image bytes (any ImageIO format), applying EXIF orientation.
+    func decodeImage(_ data: Data) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         let w = props?[kCGImagePropertyPixelWidth] as? Int ?? 0, h = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
         let opts: [CFString: Any] = [
@@ -443,19 +464,134 @@ final class EditorModel: ObservableObject {
         return R.normalize(img)
     }
 
+    /// Opens .picedit files as documents; other files are added as image layers.
     func load(urls: [URL]) {
         for u in urls {
-            if let img = loadImage(url: u) { addImage(img, name: u.deletingPathExtension().lastPathComponent) }
-            else { showToast("\(u.lastPathComponent) を開けませんでした") }
+            if u.pathExtension.lowercased() == "picedit" { openDocument(u); continue }
+            if let data = try? Data(contentsOf: u, options: .mappedIfSafe), let img = decodeImage(data) {
+                addImage(img, name: u.deletingPathExtension().lastPathComponent, original: Data(data))
+            } else {
+                showToast("\(u.lastPathComponent) を開けませんでした")
+            }
         }
     }
 
     func openPanel() {
         let p = NSOpenPanel()
-        p.allowedContentTypes = [.image]
+        p.allowedContentTypes = [.picEdit, .image]
         p.allowsMultipleSelection = true
-        p.message = "開く画像を選んでください（キャンバスがある場合はレイヤーとして追加されます）"
+        p.message = "PicEdit ファイルか画像を選んでください（画像はキャンバスがあればレイヤーとして追加されます）"
         if p.runModal() == .OK { load(urls: p.urls) }
+    }
+
+    // MARK: .picedit documents
+
+    var displayName: String {
+        fileURL?.deletingPathExtension().lastPathComponent ?? "名称未設定"
+    }
+
+    var titleText: String { hasDoc ? displayName : "PicEdit" }
+
+    func openDocument(_ url: URL) {
+        if fileURL == url { return }
+        guard confirmDiscard() else { return }
+        do {
+            let file = try PicEditFile.decode(try Data(contentsOf: url))
+            let restored = try file.restoredLayers(decodeImage: decodeImage)
+            docW = max(1, file.width); docH = max(1, file.height); bg = file.background
+            layers = restored
+            activeId = restored.contains { $0.id == file.activeId } ? file.activeId : restored.last?.id
+            crop = nil; tool = .move
+            uid = (restored.map(\.id).max() ?? 0) + 1
+            history = []; hIndex = -1
+            hasDoc = true
+            fileURL = url
+            fit(); commit(); markSaved()
+            addRecent(url)
+        } catch {
+            alert("「\(url.lastPathComponent)」を開けませんでした", error.localizedDescription)
+        }
+    }
+
+    /// Saves to the current file, or asks for one. Returns false if cancelled or failed.
+    @discardableResult func save() -> Bool {
+        guard hasDoc else { return false }
+        guard let url = fileURL else { return saveAs() }
+        return write(to: url)
+    }
+
+    @discardableResult func saveAs() -> Bool {
+        guard hasDoc else { return false }
+        let p = NSSavePanel()
+        p.allowedContentTypes = [.picEdit]
+        p.canCreateDirectories = true
+        p.nameFieldStringValue = fileURL?.deletingPathExtension().lastPathComponent
+            ?? (layers.first { $0.kind == .image }?.name ?? "名称未設定")
+        if let dir = fileURL?.deletingLastPathComponent() { p.directoryURL = dir }
+        guard p.runModal() == .OK, let url = p.url else { return false }
+        return write(to: url)
+    }
+
+    private func write(to url: URL) -> Bool {
+        if commitTask != nil { commit() }
+        do {
+            let file = PicEditFile(width: docW, height: docH, background: bg, activeId: activeId, layers: layers, pngData: pngData)
+            try file.encoded().write(to: url, options: .atomic)
+            fileURL = url
+            markSaved()
+            addRecent(url)
+            showToast("保存しました")
+            return true
+        } catch {
+            alert("保存できませんでした", error.localizedDescription)
+            return false
+        }
+    }
+
+    /// Asks to save unsaved changes. Returns true when it is fine to throw the current document away.
+    func confirmDiscard() -> Bool {
+        if commitTask != nil { commit() }
+        guard hasDoc, isEdited, !layers.isEmpty else { return true }
+        let a = NSAlert()
+        a.messageText = "「\(displayName)」への変更を保存しますか？"
+        a.informativeText = "保存しないと、変更内容は失われます。"
+        a.addButton(withTitle: "保存")
+        a.addButton(withTitle: "キャンセル")
+        a.addButton(withTitle: "保存しない")
+        switch a.runModal() {
+        case .alertFirstButtonReturn: return save()
+        case .alertThirdButtonReturn: return true
+        default: return false
+        }
+    }
+
+    /// Close button / ⌘W: ask first, then close the window (which quits the app).
+    func closeWindow() {
+        guard confirmDiscard() else { return }
+        closeConfirmed = true
+        if let w = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) { w.close() } else { NSApp.terminate(nil) }
+    }
+
+    private func addRecent(_ url: URL) {
+        recentFiles.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
+        recentFiles.insert(url, at: 0)
+        recentFiles = Array(recentFiles.prefix(10))
+        UserDefaults.standard.set(recentFiles.map(\.path), forKey: "recentFiles")
+        NSDocumentController.shared.noteNewRecentDocumentURL(url)
+    }
+
+    func clearRecent() {
+        recentFiles = []
+        UserDefaults.standard.removeObject(forKey: "recentFiles")
+        NSDocumentController.shared.clearRecentDocuments(nil)
+    }
+
+    private func alert(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.alertStyle = .warning
+        a.runModal()
     }
 
     func pasteFromClipboard() {
@@ -505,7 +641,7 @@ final class EditorModel: ObservableObject {
     }
 
     var suggestedName: String {
-        (layers.first { $0.kind == .image }?.name ?? "image") + "_edit"
+        fileURL?.deletingPathExtension().lastPathComponent ?? ((layers.first { $0.kind == .image }?.name ?? "image") + "_edit")
     }
 }
 

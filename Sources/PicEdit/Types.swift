@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-struct RGBA: Equatable, Hashable, CustomStringConvertible {
+struct RGBA: Equatable, Hashable, Codable, CustomStringConvertible {
     var r: Double, g: Double, b: Double, a: Double = 1
 
     static let white = RGBA(r: 1, g: 1, b: 1)
@@ -34,10 +34,10 @@ enum Tool: String, CaseIterable, Identifiable {
     }
 }
 
-enum LayerKind { case image, text }
-enum TextAlign: String { case left, center, right }
+enum LayerKind: String, Codable { case image, text }
+enum TextAlign: String, Codable { case left, center, right }
 
-enum Blend: String, CaseIterable, Identifiable {
+enum Blend: String, CaseIterable, Identifiable, Codable {
     case normal, multiply, screen, overlay, darken, lighten, colorDodge, colorBurn, softLight, hardLight, difference, hue, saturation, color, luminosity
     var id: String { rawValue }
     var label: String {
@@ -58,7 +58,7 @@ enum Blend: String, CaseIterable, Identifiable {
     }
 }
 
-struct Filters: Equatable, Hashable {
+struct Filters: Equatable, Hashable, Codable {
     var brightness = 100.0, contrast = 100.0, saturate = 100.0, hue = 0.0
     var blur = 0.0, grayscale = 0.0, sepia = 0.0, invert = 0.0
     var isIdentity: Bool { self == Filters() }
@@ -76,7 +76,10 @@ struct Layer: Identifiable {
     var filters = Filters()
 
     // image
-    var image: CGImage?
+    /// Pixels of an image layer. Changing them drops `originalData`.
+    var image: CGImage? { didSet { originalData = nil } }
+    /// The untouched bytes of the imported file (JPEG, HEIC…), kept so .picedit files stay small.
+    var originalData: Data?
 
     // text
     var text = "テキスト"
@@ -103,6 +106,7 @@ struct Layer: Identifiable {
 }
 
 struct Snapshot {
+    var id = UUID()
     var w: Int, h: Int
     var bg: RGBA?
     var layers: [Layer]

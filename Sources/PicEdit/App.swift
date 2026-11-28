@@ -16,9 +16,21 @@ struct PicEditApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("新規キャンバス…") { model.showNew = true }.keyboardShortcut("n")
-                Button("画像を開く / 追加…") { model.openPanel() }.keyboardShortcut("o")
+                Button("開く…") { model.openPanel() }.keyboardShortcut("o")
+                Menu("最近使った書類") {
+                    ForEach(model.recentFiles, id: \.self) { url in
+                        Button(url.deletingPathExtension().lastPathComponent) { model.load(urls: [url]) }
+                    }
+                    if !model.recentFiles.isEmpty { Divider() }
+                    Button("メニューを消去") { model.clearRecent() }.disabled(model.recentFiles.isEmpty)
+                }
             }
             CommandGroup(replacing: .saveItem) {
+                Button("閉じる") { model.closeWindow() }.keyboardShortcut("w")
+                Divider()
+                Button("保存") { model.save() }.keyboardShortcut("s").disabled(!model.hasDoc)
+                Button("別名で保存…") { model.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(!model.hasDoc)
+                Divider()
                 Button("書き出し…") { model.showExport = true }.keyboardShortcut("e").disabled(!model.hasDoc)
             }
             CommandGroup(replacing: .undoRedo) {
@@ -63,13 +75,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let dirty = MainActor.assumeIsolated { EditorModel.shared.isDirty && !EditorModel.shared.layers.isEmpty }
-        guard dirty else { return .terminateNow }
-        let a = NSAlert()
-        a.messageText = "編集内容は保存されていません。終了しますか？"
-        a.informativeText = "書き出していない変更は失われます。"
-        a.addButton(withTitle: "終了"); a.addButton(withTitle: "キャンセル")
-        return a.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        MainActor.assumeIsolated {
+            let m = EditorModel.shared
+            return m.closeConfirmed || m.confirmDiscard() ? .terminateNow : .terminateCancel
+        }
     }
 }
 
@@ -109,7 +118,12 @@ struct ContentView: View {
         .frame(minWidth: 900, minHeight: 600)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
-                Text("PicEdit").font(.system(size: 13, weight: .bold)).padding(.horizontal, 6)
+                HStack(spacing: 4) {
+                    Text(m.titleText).font(.system(size: 13, weight: .bold)).lineLimit(1)
+                    if m.isEdited { Text("— 編集済み").font(.system(size: 12)).foregroundStyle(.secondary) }
+                }
+                .padding(.horizontal, 6)
+                .help(m.fileURL?.path ?? "まだ保存されていません")
                 Button { m.showNew = true } label: { Label("新規", systemImage: "doc.badge.plus") }.help("新規キャンバス (⌘N)")
                 Button { m.openPanel() } label: { Label("画像を追加", systemImage: "photo.badge.plus") }.help("画像を開く / 追加 (⌘O)")
                 Button { m.undo() } label: { Label("元に戻す", systemImage: "arrow.uturn.backward") }.disabled(!m.canUndo).help("元に戻す (⌘Z)")
@@ -169,10 +183,13 @@ struct EmptyState: View {
             Text("PicEdit").font(.system(size: 22, weight: .bold))
             Text("画像の切り抜き・トリミング・レイヤー・文字入れができるシンプルな画像エディタ").foregroundStyle(.secondary)
             HStack(spacing: 10) {
-                Button("画像を開く") { m.openPanel() }.buttonStyle(.borderedProminent).controlSize(.large)
-                Button("新規キャンバス") { m.showNew = true }.controlSize(.large)
+                // same order as the toolbar: new, then open
+                Button { m.showNew = true } label: { Label("新規キャンバス", systemImage: "doc.badge.plus") }
+                    .controlSize(.large)
+                Button { m.openPanel() } label: { Label("開く", systemImage: "photo.badge.plus") }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
             }
-            Text("画像をドラッグ＆ドロップ、または ⌘V で貼り付けもできます").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text("画像や PicEdit ファイルをドラッグ＆ドロップ、または ⌘V で画像を貼り付けもできます").font(.system(size: 11)).foregroundStyle(.secondary)
         }
         .padding(30)
     }

@@ -10,7 +10,15 @@ struct CanvasView: NSViewRepresentable {
         return v
     }
 
-    func updateNSView(_ v: CanvasNSView, context: Context) { v.needsDisplay = true }
+    func updateNSView(_ v: CanvasNSView, context: Context) {
+        v.needsDisplay = true
+        if let w = v.window {
+            // proxy icon, edited dot on the close button, Window-menu title
+            w.representedURL = model.fileURL
+            w.isDocumentEdited = model.isEdited
+            w.title = model.titleText
+        }
+    }
 }
 
 private enum DragMode {
@@ -55,6 +63,11 @@ final class CanvasNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.acceptsMouseMovedEvents = true
+        // ask about unsaved changes before the red close button closes the window
+        if let b = window?.standardWindowButton(.closeButton) {
+            b.target = self
+            b.action = #selector(closeButtonClicked)
+        }
         DispatchQueue.main.async { [weak self] in self?.window?.makeFirstResponder(self) }
     }
 
@@ -403,4 +416,6 @@ final class CanvasNSView: NSView {
     }
 
     @objc func paste(_ sender: Any?) { model?.pasteFromClipboard() }
+
+    @objc private func closeButtonClicked(_ sender: Any?) { model?.closeWindow() }
 }

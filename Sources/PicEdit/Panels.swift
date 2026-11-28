@@ -438,11 +438,11 @@ struct LayerRow: View {
             }
             .buttonStyle(.plain)
             .help("表示 / 非表示")
-            Image(decorative: m.R.thumb(layer), scale: 2)
+            Image(decorative: m.R.thumb(layer, docW: m.docW, docH: m.docH), scale: 2)
                 .resizable().aspectRatio(contentMode: .fit)
+                .background(CheckerBackground())
+                .overlay(Rectangle().stroke(Color.white.opacity(0.18), lineWidth: 0.5))
                 .frame(width: 44, height: 32)
-                .background(Color(white: 0.85))
-                .clipShape(RoundedRectangle(cornerRadius: 3))
                 .opacity(layer.visible ? 1 : 0.45)
             VStack(alignment: .leading, spacing: 1) {
                 Text(layer.name).lineLimit(1).truncationMode(.tail)
@@ -452,5 +452,24 @@ struct LayerRow: View {
             Spacer(minLength: 0)
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// Light/grey checkerboard used to show transparent pixels.
+struct CheckerBackground: View {
+    var cell: CGFloat = 4
+    var body: some View {
+        Canvas { ctx, size in
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white))
+            var y: CGFloat = 0, row = 0
+            while y < size.height {
+                var x: CGFloat = row % 2 == 0 ? 0 : cell
+                while x < size.width {
+                    ctx.fill(Path(CGRect(x: x, y: y, width: cell, height: cell)), with: .color(Color(white: 0.8)))
+                    x += cell * 2
+                }
+                y += cell; row += 1
+            }
+        }
     }
 }

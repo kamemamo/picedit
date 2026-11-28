@@ -44,12 +44,7 @@ struct NewDocSheet: View {
     }
 
     private func create() {
-        if m.hasDoc && !m.layers.isEmpty {
-            let a = NSAlert()
-            a.messageText = "現在の編集内容は破棄されます。よろしいですか？"
-            a.addButton(withTitle: "破棄して作成"); a.addButton(withTitle: "キャンセル")
-            if a.runModal() != .alertFirstButtonReturn { return }
-        }
+        guard m.confirmDiscard() else { return }
         let bg: RGBA? = switch bgKind { case "white": .white; case "black": .black; case "clear": nil; default: RGBA(custom) }
         if let bg { m.lastBg = bg }
         m.newDoc(w: Int(clampv(w, 1, 16000)), h: Int(clampv(h, 1, 16000)), bg: bg)

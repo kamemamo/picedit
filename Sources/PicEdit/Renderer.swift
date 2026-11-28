@@ -13,7 +13,21 @@ final class Renderer {
 
     private var textCache: [Int: (key: String, img: CGImage)] = [:]
     private var filterCache: [Int: (src: ObjectIdentifier, f: Filters, img: CGImage)] = [:]
-    private var thumbCache: [Int: (src: ObjectIdentifier, img: CGImage)] = [:]
+    private var thumbCache: [Int: (key: String, img: CGImage)] = [:]
+    private var smallCache: [Int: (src: ObjectIdentifier, img: CGImage)] = [:]
+
+    /// A copy of `img` no larger than 256 px, for thumbnails.
+    func small(_ img: CGImage, id: Int) -> CGImage {
+        let sid = ObjectIdentifier(img)
+        if let c = smallCache[id], c.src == sid { return c.img }
+        let f = min(1, 256 / CGFloat(max(img.width, img.height)))
+        guard f < 1 else { return img }
+        let ctx = context(Int(max(1, CGFloat(img.width) * f)), Int(max(1, CGFloat(img.height) * f)))
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
+        let out = ctx.makeImage()!
+        smallCache[id] = (sid, out)
+        return out
+    }
 
     // MARK: contexts
 
@@ -235,10 +249,12 @@ final class Renderer {
 
     /// Draws one layer into a y-down context in document coordinates.
     /// `raw` ignores visibility, opacity, blend mode and filters (used for cutting pixels out).
-    func drawLayer(_ l: Layer, in ctx: CGContext, raw: Bool = false) {
+    func drawLayer(_ l: Layer, in ctx: CGContext, raw: Bool = false, proxy: Bool = false) {
         guard l.visible || raw else { return }
-        let src = raw ? source(l) : filtered(l)
-        let w = CGFloat(src.width), h = CGFloat(src.height)
+        let full = raw ? source(l) : filtered(l)
+        // geometry always uses the full-size source; `proxy` only swaps in a small copy of the pixels
+        let src = proxy ? small(full, id: l.id) : full
+        let w = CGFloat(full.width), h = CGFloat(full.height)
         ctx.saveGState()
         if !raw {
             ctx.setAlpha(l.opacity)
@@ -273,15 +289,21 @@ final class Renderer {
         return ctx.makeImage()
     }
 
-    func thumb(_ l: Layer) -> CGImage {
+    /// Layer thumbnail framed like the canvas: shows where the layer sits, its transparent
+    /// surroundings, and its filters / rotation / flip (but not opacity or blend mode).
+    func thumb(_ l: Layer, docW: Int, docH: Int) -> CGImage {
         let src = source(l)
-        let sid = ObjectIdentifier(src)
-        if let c = thumbCache[l.id], c.src == sid { return c.img }
-        let f = min(88 / CGFloat(src.width), 64 / CGFloat(src.height), 1)
-        let ctx = context(Int(max(1, CGFloat(src.width) * f)), Int(max(1, CGFloat(src.height) * f)))
-        ctx.draw(src, in: CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
+        let key = "\(ObjectIdentifier(src).hashValue)|\(docW)x\(docH)|\(l.cx),\(l.cy),\(l.scale),\(l.rot),\(l.flipX),\(l.flipY)|\(l.filters)"
+        if let c = thumbCache[l.id], c.key == key { return c.img }
+        let k = min(88 / CGFloat(max(1, docW)), 64 / CGFloat(max(1, docH)))
+        let W = max(1, Int((CGFloat(docW) * k).rounded())), H = max(1, Int((CGFloat(docH) * k).rounded()))
+        let ctx = flippedContext(W, H)
+        ctx.scaleBy(x: CGFloat(W) / CGFloat(docW), y: CGFloat(H) / CGFloat(docH))
+        var shown = l
+        shown.visible = true; shown.opacity = 1; shown.blend = .normal
+        drawLayer(shown, in: ctx, proxy: true)
         let img = ctx.makeImage()!
-        thumbCache[l.id] = (sid, img)
+        thumbCache[l.id] = (key, img)
         return img
     }
 }

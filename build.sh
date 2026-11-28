@@ -49,8 +49,25 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.kamemamo.picedit.document</string>
+      <key>UTTypeDescription</key><string>PicEdit ドキュメント</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>picedit</string></array></dict>
+    </dict>
+  </array>
   <key>CFBundleDocumentTypes</key>
   <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>PicEdit ドキュメント</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>CFBundleTypeIconSystemGenerated</key><true/>
+      <key>LSItemContentTypes</key><array><string>io.github.kamemamo.picedit.document</string></array>
+    </dict>
     <dict>
       <key>CFBundleTypeName</key><string>Image</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
