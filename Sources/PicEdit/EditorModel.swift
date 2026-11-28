@@ -421,6 +421,41 @@ final class EditorModel: ObservableObject {
         l.image = ctx.makeImage()
     }
 
+    /// Crops the canvas to the area the layers actually cover (the background colour is ignored).
+    func trimTransparentCanvas() {
+        guard hasDoc else { return }
+        if commitTask != nil { commit() }
+        guard let img = R.composite(layers: layers, bg: nil, w: docW, h: docH, scale: 1),
+              let r = R.opaqueBounds(img) else { showToast("見えている部分がありません"); return }
+        guard r.width < CGFloat(docW) || r.height < CGFloat(docH) else { showToast("トリミングする透明部分はありません"); return }
+        layers = layers.map { var l = $0; l.cx -= r.minX; l.cy -= r.minY; return l }
+        docW = Int(r.width); docH = Int(r.height); crop = nil
+        fit(); commit(); showToast("透明部分をトリミングしました（\(docW)×\(docH)）")
+    }
+
+    /// Cuts the active image layer's transparent edges, keeping it where it is on the canvas.
+    func trimTransparentLayer() {
+        guard let i = needLayer() else { return }
+        if commitTask != nil { commit() }
+        var l = layers[i]
+        rasterize(&l)
+        guard let src = l.image else { return }
+        guard let r = R.opaqueBounds(src) else { showToast("このレイヤーは全部透明です"); return }
+        guard r.width < CGFloat(src.width) || r.height < CGFloat(src.height) else { showToast("トリミングする透明部分はありません"); return }
+        guard let cut = src.cropping(to: r) else { return }
+        // move the centre so the remaining pixels stay in place
+        let dx = (r.midX - CGFloat(src.width) / 2) * l.scale * (l.flipX ? -1 : 1)
+        let dy = (r.midY - CGFloat(src.height) / 2) * l.scale * (l.flipY ? -1 : 1)
+        let a = l.rot * .pi / 180
+        l.cx += dx * cos(a) - dy * sin(a)
+        l.cy += dx * sin(a) + dy * cos(a)
+        l.image = R.normalize(cut)
+        layers[i] = l
+        commit(); showToast("レイヤーの透明部分をトリミングしました（\(Int(r.width))×\(Int(r.height))）")
+    }
+
+    var activeIsImage: Bool { active?.kind == .image }
+
     private func needLayer() -> Int? {
         if activeIndex == nil { showToast("対象のレイヤーを選択してください") }
         return activeIndex
@@ -480,6 +515,7 @@ final class EditorModel: ObservableObject {
         newDoc(w: img.width, h: img.height, bg: nil)
         addImage(img, name: name, original: Data(data))
         untitledName = name
+        history = []; hIndex = -1; commit()   // the opened image is the first step (no undo back to a blank canvas)
         markSaved()   // nothing to save until it is edited
         AppState.shared.addRecent(url)
     }

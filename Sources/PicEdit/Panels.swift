@@ -181,6 +181,8 @@ struct CropSection: View {
             }
             Text("キャンバス全体").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 4)
             WideButton("✂︎ キャンバスをトリミング (Return)", prominent: true) { m.cropCanvas() }.disabled(m.crop == nil)
+            WideButton("透明部分をトリミング") { m.trimTransparentCanvas() }.disabled(!m.hasDoc)
+                .help("レイヤーが何もない周りの部分を切り落とします（背景色は無視）")
             Text("選択中のレイヤー：\(m.active?.name ?? "なし")").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 4)
             VStack(spacing: 6) {
                 WideButton("レイヤーを範囲でトリミング") { m.trimLayer() }
@@ -189,6 +191,8 @@ struct CropSection: View {
                 WideButton("範囲内を消去") { m.eraseInCrop() }
             }
             .disabled(m.crop == nil || m.active == nil)
+            WideButton("レイヤーの透明部分をトリミング") { m.trimTransparentLayer() }.disabled(!m.activeIsImage)
+                .help("選択中のレイヤーの周りの透明な部分を切り落とします（位置はそのまま）")
         }
     }
 }

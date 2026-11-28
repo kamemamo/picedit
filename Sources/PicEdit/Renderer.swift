@@ -330,6 +330,32 @@ final class Renderer {
         for l in layers { drawLayer(l, in: ctx) }
     }
 
+    /// Bounds (pixels, y-down) of the pixels that are not fully transparent; nil when the image is empty.
+    func opaqueBounds(_ img: CGImage) -> CGRect? {
+        let w = img.width, h = img.height
+        guard w > 0, h > 0 else { return nil }
+        let ctx = context(w, h)   // row 0 of the buffer is the top of the image
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let data = ctx.data else { return nil }
+        let bpr = ctx.bytesPerRow
+        let p = data.bindMemory(to: UInt8.self, capacity: bpr * h)
+        var minX = w, minY = h, maxX = -1, maxY = -1
+        for y in 0..<h {
+            let row = p + y * bpr
+            var first = -1, last = -1
+            for x in 0..<w where row[x * 4 + 3] != 0 {
+                if first < 0 { first = x }
+                last = x
+            }
+            guard first >= 0 else { continue }
+            minX = min(minX, first); maxX = max(maxX, last)
+            if minY == h { minY = y }
+            maxY = y
+        }
+        guard maxX >= 0 else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+    }
+
     /// The whole document rendered at `scale`.
     func composite(layers: [Layer], bg: RGBA?, w: Int, h: Int, scale k: CGFloat, opaque: Bool = false) -> CGImage? {
         let W = max(1, Int((CGFloat(w) * k).rounded())), H = max(1, Int((CGFloat(h) * k).rounded()))
