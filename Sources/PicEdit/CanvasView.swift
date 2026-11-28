@@ -63,11 +63,11 @@ final class CanvasNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.acceptsMouseMovedEvents = true
-        if let window { model?.window = window }
-        // ask about unsaved changes before the red close button closes the window
-        if let b = window?.standardWindowButton(.closeButton) {
-            b.target = self
-            b.action = #selector(closeButtonClicked)
+        if let window {
+            model?.window = window
+            window.tabbingMode = .preferred
+            window.tabbingIdentifier = "PicEditDocument"
+            installCloseGuard()
         }
         DispatchQueue.main.async { [weak self] in self?.window?.makeFirstResponder(self) }
     }
@@ -102,14 +102,14 @@ final class CanvasNSView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, let m = model else { return }
-        ctx.setFillColor(NSColor(white: 0.075, alpha: 1).cgColor)
+        ctx.setFillColor(NSColor(white: 0.165, alpha: 1).cgColor)   // neutral dark grey around the image, like other editors
         ctx.fill(bounds)
         guard m.hasDoc else { return }
 
         let z = m.zoom
         let docRect = CGRect(x: m.offset.x, y: m.offset.y, width: CGFloat(m.docW) * z, height: CGFloat(m.docH) * z)
         ctx.saveGState()
-        ctx.setShadow(offset: .zero, blur: 24, color: CGColor(gray: 0, alpha: 0.6))
+        ctx.setShadow(offset: .zero, blur: 18, color: CGColor(gray: 0, alpha: 0.45))
         ctx.setFillColor(.black)
         ctx.fill(docRect)
         ctx.restoreGState()
@@ -418,5 +418,46 @@ final class CanvasNSView: NSView {
 
     @objc func paste(_ sender: Any?) { model?.pasteFromClipboard() }
 
-    @objc private func closeButtonClicked(_ sender: Any?) { model?.closeWindow() }
+    private var closeGuard: CloseGuard?
+
+    /// Asks about unsaved changes whenever the window or tab is about to close
+    /// (red button, the tab's ×, ⌘W, Window menu).
+    func installCloseGuard() {
+        guard let window, let model else { return }
+        if let g = window.delegate as? CloseGuard { g.model = model; closeGuard = g; return }
+        let g = CloseGuard(original: window.delegate, model: model)
+        closeGuard = g
+        window.delegate = g
+    }
+
+}
+
+/// Sits in front of SwiftUI's window delegate: answers `windowShouldClose` and forwards everything else.
+final class CloseGuard: NSObject, NSWindowDelegate {
+    weak var original: NSWindowDelegate?
+    weak var model: EditorModel?
+
+    init(original: NSWindowDelegate?, model: EditorModel) {
+        self.original = original
+        self.model = model
+    }
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        super.responds(to: aSelector) || (original?.responds(to: aSelector) ?? false)
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        original?.responds(to: aSelector) == true ? original : nil
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        MainActor.assumeIsolated {
+            guard let m = model else { return true }
+            if !m.closeConfirmed {
+                guard m.confirmDiscard() else { return false }
+                m.closeConfirmed = true
+            }
+            return original?.windowShouldClose?(sender) ?? true
+        }
+    }
 }

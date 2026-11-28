@@ -49,19 +49,14 @@ final class AppState: ObservableObject {
     func attach(_ m: EditorModel, token: UUID?, openWindow: OpenWindowAction) {
         openWindowAction = openWindow
         guard !models.contains(m) else { return }
-        // SwiftUI's own default window (no token) is not needed when files already opened other windows
-        if token == nil, queued.isEmpty, liveModels.contains(where: { $0.hasDoc }) {
-            DispatchQueue.main.async { m.closeConfirmed = true; m.window?.close() }
-            return
-        }
         let previous = focused ?? liveModels.last
         models.add(m)
-        if token != nil, let prev = previous?.window {
-            // offset new windows from the one they were opened from, like other Mac apps
+        if let prev = previous?.window {
+            // documents open as tabs of the window they were opened from, not as separate windows
             DispatchQueue.main.async {
-                guard let w = m.window else { return }
-                let p = prev.frame
-                w.setFrameTopLeftPoint(NSPoint(x: p.minX + 24, y: p.maxY - 24))
+                guard let w = m.window, w !== prev, !(prev.tabbedWindows ?? []).contains(w) else { return }
+                prev.addTabbedWindow(w, ordered: .above)
+                w.makeKeyAndOrderFront(nil)
             }
         }
         if let token, let r = pending.removeValue(forKey: token) {

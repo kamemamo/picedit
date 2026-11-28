@@ -589,9 +589,7 @@ final class EditorModel: ObservableObject {
 
     /// Close button / ⌘W: ask first, then close this window (the app quits after the last one).
     func closeWindow() {
-        guard confirmDiscard() else { return }
-        closeConfirmed = true
-        window?.close()
+        window?.performClose(nil)   // the window's close guard asks about unsaved changes
     }
 
     private func alert(_ title: String, _ text: String) {
