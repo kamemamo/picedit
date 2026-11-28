@@ -395,7 +395,8 @@ final class EditorModel: ObservableObject {
         guard let r = cropInt else { return }
         layers = layers.map { var l = $0; l.cx -= r.minX; l.cy -= r.minY; return l }
         docW = Int(r.width); docH = Int(r.height); crop = nil
-        fit(); commit(); showToast("キャンバスをトリミングしました")
+        offset.x += r.minX * zoom; offset.y += r.minY * zoom   // what remains stays where it was on screen
+        commit(); showToast("キャンバスをトリミングしました")
     }
 
     private func renderRegion(_ l: Layer, _ r: CGRect) -> CGImage {
@@ -430,7 +431,8 @@ final class EditorModel: ObservableObject {
         guard r.width < CGFloat(docW) || r.height < CGFloat(docH) else { showToast("トリミングする透明部分はありません"); return }
         layers = layers.map { var l = $0; l.cx -= r.minX; l.cy -= r.minY; return l }
         docW = Int(r.width); docH = Int(r.height); crop = nil
-        fit(); commit(); showToast("透明部分をトリミングしました（\(docW)×\(docH)）")
+        offset.x += r.minX * zoom; offset.y += r.minY * zoom   // what remains stays where it was on screen
+        commit(); showToast("透明部分をトリミングしました（\(docW)×\(docH)）")
     }
 
     /// Cuts the active image layer's transparent edges, keeping it where it is on the canvas.
