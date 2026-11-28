@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class EditorModel: ObservableObject {
-    static let shared = EditorModel()
     let R = Renderer.shared
 
     // document
@@ -37,8 +36,10 @@ final class EditorModel: ObservableObject {
     @Published private(set) var looks: [LookInfo] = LookLibrary.list()
     func refreshLooks() { looks = LookLibrary.list() }
 
-    @Published private(set) var recentFiles: [URL] = (UserDefaults.standard.stringArray(forKey: "recentFiles") ?? [])
-        .map { URL(fileURLWithPath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+    /// Name shown for an image opened as a document until it is saved.
+    @Published private(set) var untitledName: String?
+    /// The window showing this document.
+    weak var window: NSWindow?
     private var savedSnapshotId: UUID?
     /// Set once the user has agreed to close (so quitting does not ask twice).
     var closeConfirmed = false
@@ -181,7 +182,7 @@ final class EditorModel: ObservableObject {
         layers = []; activeId = nil; crop = nil; tool = .move
         history = []; hIndex = -1
         hasDoc = true
-        fileURL = nil
+        fileURL = nil; untitledName = nil
         fit(); commit(); markSaved()
     }
 
@@ -468,10 +469,26 @@ final class EditorModel: ObservableObject {
         return R.normalize(img)
     }
 
-    /// Opens .picedit files as documents; other files are added as image layers.
+    /// Opens a file in this (empty) window: a .picedit document, or an image as a new document of its size.
+    func openFile(_ url: URL) {
+        if url.pathExtension.lowercased() == "picedit" { openDocument(url); return }
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), let img = decodeImage(data) else {
+            alert("「\(url.lastPathComponent)」を開けませんでした", "対応していない画像形式か、ファイルが壊れています。")
+            return
+        }
+        let name = url.deletingPathExtension().lastPathComponent
+        newDoc(w: img.width, h: img.height, bg: nil)
+        addImage(img, name: name, original: Data(data))
+        untitledName = name
+        markSaved()   // nothing to save until it is edited
+        AppState.shared.addRecent(url)
+    }
+
+    /// Dropped files: images become layers of this document (or open here when the window is empty);
+    /// .picedit files open in their own window.
     func load(urls: [URL]) {
         for u in urls {
-            if u.pathExtension.lowercased() == "picedit" { openDocument(u); continue }
+            if u.pathExtension.lowercased() == "picedit" || !hasDoc { AppState.shared.open([u], preferred: self); continue }
             if let data = try? Data(contentsOf: u, options: .mappedIfSafe), let img = decodeImage(data) {
                 addImage(img, name: u.deletingPathExtension().lastPathComponent, original: Data(data))
             } else {
@@ -480,18 +497,19 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    func openPanel() {
+    /// Adds images to this document as layers.
+    func addImagePanel() {
         let p = NSOpenPanel()
-        p.allowedContentTypes = [.picEdit, .image]
+        p.allowedContentTypes = [.image]
         p.allowsMultipleSelection = true
-        p.message = "PicEdit ファイルか画像を選んでください（画像はキャンバスがあればレイヤーとして追加されます）"
+        p.message = hasDoc ? "レイヤーとして追加する画像を選んでください" : "画像を選んでください"
         if p.runModal() == .OK { load(urls: p.urls) }
     }
 
     // MARK: .picedit documents
 
     var displayName: String {
-        fileURL?.deletingPathExtension().lastPathComponent ?? "名称未設定"
+        fileURL?.deletingPathExtension().lastPathComponent ?? untitledName ?? "名称未設定"
     }
 
     var titleText: String { hasDoc ? displayName : "PicEdit" }
@@ -509,9 +527,9 @@ final class EditorModel: ObservableObject {
             uid = (restored.map(\.id).max() ?? 0) + 1
             history = []; hIndex = -1
             hasDoc = true
-            fileURL = url
+            fileURL = url; untitledName = nil
             fit(); commit(); markSaved()
-            addRecent(url)
+            AppState.shared.addRecent(url)
         } catch {
             alert("「\(url.lastPathComponent)」を開けませんでした", error.localizedDescription)
         }
@@ -530,7 +548,7 @@ final class EditorModel: ObservableObject {
         p.allowedContentTypes = [.picEdit]
         p.canCreateDirectories = true
         p.nameFieldStringValue = fileURL?.deletingPathExtension().lastPathComponent
-            ?? (layers.first { $0.kind == .image }?.name ?? "名称未設定")
+            ?? untitledName ?? (layers.first { $0.kind == .image }?.name ?? "名称未設定")
         if let dir = fileURL?.deletingLastPathComponent() { p.directoryURL = dir }
         guard p.runModal() == .OK, let url = p.url else { return false }
         return write(to: url)
@@ -541,9 +559,9 @@ final class EditorModel: ObservableObject {
         do {
             let file = PicEditFile(width: docW, height: docH, background: bg, activeId: activeId, layers: layers, pngData: pngData)
             try file.encoded().write(to: url, options: .atomic)
-            fileURL = url
+            fileURL = url; untitledName = nil
             markSaved()
-            addRecent(url)
+            AppState.shared.addRecent(url)
             showToast("保存しました")
             return true
         } catch {
@@ -569,25 +587,11 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    /// Close button / ⌘W: ask first, then close the window (which quits the app).
+    /// Close button / ⌘W: ask first, then close this window (the app quits after the last one).
     func closeWindow() {
         guard confirmDiscard() else { return }
         closeConfirmed = true
-        if let w = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) { w.close() } else { NSApp.terminate(nil) }
-    }
-
-    private func addRecent(_ url: URL) {
-        recentFiles.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
-        recentFiles.insert(url, at: 0)
-        recentFiles = Array(recentFiles.prefix(10))
-        UserDefaults.standard.set(recentFiles.map(\.path), forKey: "recentFiles")
-        NSDocumentController.shared.noteNewRecentDocumentURL(url)
-    }
-
-    func clearRecent() {
-        recentFiles = []
-        UserDefaults.standard.removeObject(forKey: "recentFiles")
-        NSDocumentController.shared.clearRecentDocuments(nil)
+        window?.close()
     }
 
     private func alert(_ title: String, _ text: String) {
@@ -645,7 +649,7 @@ final class EditorModel: ObservableObject {
     }
 
     var suggestedName: String {
-        fileURL?.deletingPathExtension().lastPathComponent ?? ((layers.first { $0.kind == .image }?.name ?? "image") + "_edit")
+        fileURL?.deletingPathExtension().lastPathComponent ?? untitledName.map { $0 + "_edit" } ?? ((layers.first { $0.kind == .image }?.name ?? "image") + "_edit")
     }
 }
 

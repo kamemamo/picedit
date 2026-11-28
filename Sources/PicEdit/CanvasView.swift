@@ -63,6 +63,7 @@ final class CanvasNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.acceptsMouseMovedEvents = true
+        if let window { model?.window = window }
         // ask about unsaved changes before the red close button closes the window
         if let b = window?.standardWindowButton(.closeButton) {
             b.target = self

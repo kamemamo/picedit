@@ -5,57 +5,88 @@ import UniformTypeIdentifiers
 @main
 struct PicEditApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @StateObject private var model = EditorModel.shared
 
     var body: some Scene {
-        Window("PicEdit", id: "main") {
-            ContentView().environmentObject(model)
+        // one window per document; `token` says what a newly opened window should load
+        WindowGroup(id: "doc", for: UUID.self) { $token in
+            DocWindow(token: token)
         }
         .defaultSize(width: 1280, height: 820)
         .windowToolbarStyle(.unified(showsTitle: false)) // the title is drawn in the toolbar, next to the export buttons
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("新規キャンバス…") { model.showNew = true }.keyboardShortcut("n")
-                Button("開く…") { model.openPanel() }.keyboardShortcut("o")
-                Menu("最近使った書類") {
-                    ForEach(model.recentFiles, id: \.self) { url in
-                        Button(url.deletingPathExtension().lastPathComponent) { model.load(urls: [url]) }
-                    }
-                    if !model.recentFiles.isEmpty { Divider() }
-                    Button("メニューを消去") { model.clearRecent() }.disabled(model.recentFiles.isEmpty)
+        .commands { EditorCommands() }
+    }
+}
+
+/// A document window with its own editor.
+struct DocWindow: View {
+    let token: UUID?
+    @StateObject private var m = EditorModel()
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        ContentView()
+            .environmentObject(m)
+            .focusedSceneObject(m)
+            .onAppear { AppState.shared.attach(m, token: token, openWindow: openWindow) }
+    }
+}
+
+/// Menu commands act on the front window's document.
+struct EditorCommands: Commands {
+    @FocusedObject private var m: EditorModel?
+    @ObservedObject private var app = AppState.shared
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("新規キャンバス…") { app.newCanvas(preferred: m) }.keyboardShortcut("n")
+            Button("開く…") { app.openPanel(preferred: m) }.keyboardShortcut("o")
+            Menu("最近使った書類") {
+                ForEach(app.recentFiles, id: \.self) { url in
+                    Button(url.lastPathComponent) { app.open([url], preferred: m) }
                 }
+                if !app.recentFiles.isEmpty { Divider() }
+                Button("メニューを消去") { app.clearRecent() }.disabled(app.recentFiles.isEmpty)
             }
-            CommandGroup(replacing: .saveItem) {
-                Button("閉じる") { model.closeWindow() }.keyboardShortcut("w")
-                Divider()
-                Button("保存") { model.save() }.keyboardShortcut("s").disabled(!model.hasDoc)
-                Button("別名で保存…") { model.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(!model.hasDoc)
-                Divider()
-                Button("書き出し…") { model.showExport = true }.keyboardShortcut("e").disabled(!model.hasDoc)
-            }
-            CommandGroup(replacing: .undoRedo) {
-                Button("元に戻す") { model.undo() }.keyboardShortcut("z").disabled(!model.canUndo)
-                Button("やり直し") { model.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!model.canRedo)
-            }
-            CommandMenu("レイヤー") {
-                Button("レイヤーを複製") { model.duplicateLayer() }.keyboardShortcut("j").disabled(model.active == nil)
-                Button("前面へ") { model.moveLayer(1) }.keyboardShortcut("]").disabled(model.active == nil)
-                Button("背面へ") { model.moveLayer(-1) }.keyboardShortcut("[").disabled(model.active == nil)
-                Divider()
-                Button("レイヤーを削除") { model.deleteLayer() }.disabled(model.active == nil)
-            }
-            CommandGroup(after: .toolbar) {
-                Button("拡大") { model.zoomBy(1.25) }.keyboardShortcut("+")
-                Button("縮小") { model.zoomBy(0.8) }.keyboardShortcut("-")
-                Button("全体を表示") { model.fit() }.keyboardShortcut("0")
-                Button("100%表示") { model.setZoom(1) }.keyboardShortcut("1")
-                Divider()
-            }
+            Divider()
+            Button("画像をレイヤーとして追加…") { m?.addImagePanel() }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(m == nil)
+        }
+        CommandGroup(replacing: .saveItem) {
+            Button("閉じる") {
+                if let m { m.closeWindow() } else { NSApp.keyWindow?.performClose(nil) }
+            }.keyboardShortcut("w")
+            Divider()
+            Button("保存") { m?.save() }.keyboardShortcut("s").disabled(m?.hasDoc != true)
+            Button("別名で保存…") { m?.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(m?.hasDoc != true)
+            Divider()
+            Button("書き出し…") { m?.showExport = true }.keyboardShortcut("e").disabled(m?.hasDoc != true)
+        }
+        CommandGroup(replacing: .undoRedo) {
+            Button("元に戻す") { m?.undo() }.keyboardShortcut("z").disabled(m?.canUndo != true)
+            Button("やり直し") { m?.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(m?.canRedo != true)
+        }
+        CommandMenu("レイヤー") {
+            Button("レイヤーを複製") { m?.duplicateLayer() }.keyboardShortcut("j").disabled(m?.active == nil)
+            Button("前面へ") { m?.moveLayer(1) }.keyboardShortcut("]").disabled(m?.active == nil)
+            Button("背面へ") { m?.moveLayer(-1) }.keyboardShortcut("[").disabled(m?.active == nil)
+            Divider()
+            Button("レイヤーを削除") { m?.deleteLayer() }.disabled(m?.active == nil)
+        }
+        CommandGroup(after: .toolbar) {
+            Button("拡大") { m?.zoomBy(1.25) }.keyboardShortcut("+")
+            Button("縮小") { m?.zoomBy(0.8) }.keyboardShortcut("-")
+            Button("全体を表示") { m?.fit() }.keyboardShortcut("0")
+            Button("100%表示") { m?.setZoom(1) }.keyboardShortcut("1")
+            Divider()
         }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // start with one empty window instead of restoring last session's windows
+        UserDefaults.standard.register(defaults: ["NSQuitAlwaysKeepsWindows": false])
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -63,22 +94,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let files = CommandLine.arguments.dropFirst()
             .filter { !$0.hasPrefix("-") && FileManager.default.fileExists(atPath: $0) }
             .map { URL(fileURLWithPath: $0) }
-        if !files.isEmpty {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { MainActor.assumeIsolated { EditorModel.shared.load(urls: files) } }
-        }
+        if !files.isEmpty { MainActor.assumeIsolated { AppState.shared.open(files) } }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        MainActor.assumeIsolated { EditorModel.shared.load(urls: urls) }
+        MainActor.assumeIsolated { AppState.shared.open(urls) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated {
-            let m = EditorModel.shared
-            return m.closeConfirmed || m.confirmDiscard() ? .terminateNow : .terminateCancel
-        }
+        MainActor.assumeIsolated { AppState.shared.shouldTerminate() ? .terminateNow : .terminateCancel }
     }
 }
 
@@ -124,8 +150,9 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 6)
                 .help(m.fileURL?.path ?? "まだ保存されていません")
-                Button { m.showNew = true } label: { Label("新規", systemImage: "doc.badge.plus") }.help("新規キャンバス (⌘N)")
-                Button { m.openPanel() } label: { Label("画像を追加", systemImage: "photo.badge.plus") }.help("画像を開く / 追加 (⌘O)")
+                Button { AppState.shared.newCanvas(preferred: m) } label: { Label("新規", systemImage: "doc.badge.plus") }.help("新規キャンバス (⌘N)")
+                Button { AppState.shared.openPanel(preferred: m) } label: { Label("開く", systemImage: "folder") }.help("画像や PicEdit ファイルを新しいウインドウで開く (⌘O)")
+                Button { m.addImagePanel() } label: { Label("画像を追加", systemImage: "photo.badge.plus") }.help("画像をレイヤーとして追加 (⇧⌘O)")
                 Button { m.undo() } label: { Label("元に戻す", systemImage: "arrow.uturn.backward") }.disabled(!m.canUndo).help("元に戻す (⌘Z)")
                 Button { m.redo() } label: { Label("やり直し", systemImage: "arrow.uturn.forward") }.disabled(!m.canRedo).help("やり直し (⇧⌘Z)")
                 QuickExportButtons()
@@ -186,7 +213,7 @@ struct EmptyState: View {
                 // same order as the toolbar: new, then open
                 Button { m.showNew = true } label: { Label("新規キャンバス", systemImage: "doc.badge.plus") }
                     .controlSize(.large)
-                Button { m.openPanel() } label: { Label("開く", systemImage: "photo.badge.plus") }
+                Button { AppState.shared.openPanel(preferred: m) } label: { Label("開く", systemImage: "folder") }
                     .buttonStyle(.borderedProminent).controlSize(.large)
             }
             Text("画像や PicEdit ファイルをドラッグ＆ドロップ、または ⌘V で画像を貼り付けもできます").font(.system(size: 11)).foregroundStyle(.secondary)
