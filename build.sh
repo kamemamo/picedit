@@ -4,11 +4,19 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP=build/PicEdit.app
-swift build -c release
+VERSION="${VERSION:-$(cat VERSION 2>/dev/null || echo 0.0.0)}"
+BUILD_NUMBER="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
+if [[ "${UNIVERSAL:-0}" == 1 ]]; then
+  swift build -c release --arch arm64 --arch x86_64
+  BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/PicEdit"
+else
+  swift build -c release
+  BIN=.build/release/PicEdit
+fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/PicEdit "$APP/Contents/MacOS/PicEdit"
+cp "$BIN" "$APP/Contents/MacOS/PicEdit"
 
 # icon
 if [[ ! -f build/AppIcon.icns || scripts/make_icon.swift -nt build/AppIcon.icns ]]; then
@@ -23,18 +31,18 @@ if [[ ! -f build/AppIcon.icns || scripts/make_icon.swift -nt build/AppIcon.icns 
 fi
 cp build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>PicEdit</string>
   <key>CFBundleDisplayName</key><string>PicEdit</string>
-  <key>CFBundleIdentifier</key><string>local.picedit.PicEdit</string>
+  <key>CFBundleIdentifier</key><string>io.github.kamemamo.picedit</string>
   <key>CFBundleExecutable</key><string>PicEdit</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleDevelopmentRegion</key><string>ja</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -55,4 +63,4 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
-echo "Built $APP"
+echo "Built $APP ($VERSION, build $BUILD_NUMBER)"
