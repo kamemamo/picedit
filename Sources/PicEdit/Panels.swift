@@ -1,0 +1,444 @@
+import SwiftUI
+import AppKit
+
+// MARK: building blocks
+
+struct PanelSection<C: View>: View {
+    let title: String
+    @State private var open: Bool
+    let content: C
+
+    init(_ title: String, open: Bool = true, @ViewBuilder content: () -> C) {
+        self.title = title
+        _open = State(initialValue: open)
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeOut(duration: 0.12)) { open.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Text(title).font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open { content }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        Divider()
+    }
+}
+
+struct Row<C: View>: View {
+    let label: String
+    let content: C
+    init(_ label: String, @ViewBuilder content: () -> C) { self.label = label; self.content = content() }
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(label).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+            content
+        }
+    }
+}
+
+struct SliderRow: View {
+    let label: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double = 1
+
+    init(_ label: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, step: Double = 1) {
+        self.label = label; _value = value; self.range = range; self.step = step
+    }
+
+    var body: some View {
+        let stepped = Binding<Double>(get: { value }, set: { value = clampv(($0 / step).rounded() * step, range.lowerBound, range.upperBound) })
+        Row(label) {
+            Slider(value: stepped, in: range).controlSize(.small)
+            TextField("", value: stepped, format: .number.precision(.fractionLength(0...2)))
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 52)
+        }
+    }
+}
+
+struct NumField: View {
+    let label: String
+    @Binding var value: Double
+    init(_ label: String, _ value: Binding<Double>) { self.label = label; _value = value }
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label).font(.system(size: 11)).foregroundStyle(.secondary)
+            TextField("", value: $value, format: .number.precision(.fractionLength(0...1)))
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+struct ButtonGrid: View {
+    let items: [(String, () -> Void)]
+    var disabled = false
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+            ForEach(items.indices, id: \.self) { i in
+                Button { items[i].1() } label: { Text(items[i].0).frame(maxWidth: .infinity) }
+                    .controlSize(.small)
+            }
+        }
+        .disabled(disabled)
+    }
+}
+
+struct WideButton: View {
+    let title: String
+    var prominent = false
+    let action: () -> Void
+    init(_ title: String, prominent: Bool = false, action: @escaping () -> Void) { self.title = title; self.prominent = prominent; self.action = action }
+    var body: some View {
+        if prominent {
+            Button(action: action) { Text(title).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
+        } else {
+            Button(action: action) { Text(title).frame(maxWidth: .infinity) }
+        }
+    }
+}
+
+struct Hint: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.system(size: 12)).foregroundStyle(.secondary).padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        Divider()
+    }
+}
+
+// MARK: properties panel
+
+struct PropsPanel: View {
+    @EnvironmentObject var m: EditorModel
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if !m.hasDoc {
+                    Hint("画像を開くか、新規キャンバスを作成してください。")
+                } else if m.tool == .crop {
+                    CropSection()
+                } else if let a = m.active {
+                    LayerSections(kind: a.kind).id(a.id)
+                } else {
+                    Hint("キャンバス上のレイヤーをクリックすると、位置・サイズ・色調などを編集できます。")
+                }
+                if m.hasDoc {
+                    CanvasSection(open: m.active == nil && m.tool != .crop).id(m.active == nil && m.tool != .crop)
+                }
+            }
+        }
+    }
+}
+
+struct CropSection: View {
+    @EnvironmentObject var m: EditorModel
+    private let aspects: [(String, String)] = [
+        ("0", "自由"), ("1", "1:1 (正方形)"), ("1.333333", "4:3"), ("0.75", "3:4"), ("1.5", "3:2"), ("0.666667", "2:3"),
+        ("1.777778", "16:9"), ("0.5625", "9:16"), ("1.91", "1.91:1 (OGP)"), ("orig", "元の比率"),
+    ]
+
+    func field(_ k: Int) -> Binding<Double> {
+        Binding(get: {
+            guard let r = m.cropInt else { return 0 }
+            return [r.minX, r.minY, r.width, r.height][k]
+        }, set: { m.setCropField(k, $0) })
+    }
+
+    var body: some View {
+        PanelSection("切り抜き・トリミング") {
+            Row("縦横比") {
+                Picker("", selection: Binding(get: { m.cropAspect }, set: { m.setAspect($0) })) {
+                    ForEach(aspects, id: \.0) { Text($0.1).tag($0.0) }
+                }.labelsHidden()
+            }
+            if m.crop != nil {
+                Grid(horizontalSpacing: 8, verticalSpacing: 6) {
+                    GridRow { NumField("X", field(0)); NumField("Y", field(1)) }
+                    GridRow { NumField("幅", field(2)); NumField("高", field(3)) }
+                }
+            } else {
+                Text("キャンバス上をドラッグして範囲を選択してください。").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("全体を選択") { m.selectAll() }.controlSize(.small)
+                Button("選択を解除") { m.crop = nil }.controlSize(.small).disabled(m.crop == nil)
+            }
+            Text("キャンバス全体").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 4)
+            WideButton("✂︎ キャンバスをトリミング (Return)", prominent: true) { m.cropCanvas() }.disabled(m.crop == nil)
+            Text("選択中のレイヤー：\(m.active?.name ?? "なし")").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 4)
+            VStack(spacing: 6) {
+                WideButton("レイヤーを範囲でトリミング") { m.trimLayer() }
+                WideButton("範囲をコピー → 新規レイヤー") { m.cutToNewLayer(remove: false) }
+                WideButton("範囲を切り取り → 新規レイヤー") { m.cutToNewLayer(remove: true) }
+                WideButton("範囲内を消去") { m.eraseInCrop() }
+            }
+            .disabled(m.crop == nil || m.active == nil)
+        }
+    }
+}
+
+struct LayerSections: View {
+    @EnvironmentObject var m: EditorModel
+    let kind: LayerKind
+
+    var body: some View {
+        PanelSection("レイヤー") {
+            Row("名前") { TextField("", text: m.nameBinding).textFieldStyle(.roundedBorder) }
+            SliderRow("不透明度", m.lb(\.opacity).scaled(100), 0...100)
+            Row("描画モード") {
+                Picker("", selection: m.lb(\.blend)) { ForEach(Blend.allCases) { Text($0.label).tag($0) } }.labelsHidden()
+            }
+        }
+        if kind == .text { TextSection() }
+        TransformSection()
+        if kind == .image { AdjustSection() }
+    }
+}
+
+struct TextSection: View {
+    @EnvironmentObject var m: EditorModel
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        PanelSection("テキスト") {
+            TextEditor(text: m.textBinding)
+                .font(.system(size: 13))
+                .focused($focused)
+                .scrollContentBackground(.hidden)
+                .padding(4)
+                .frame(height: 72)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(focused ? Color.accentColor : Color(nsColor: .separatorColor)))
+            Row("フォント") {
+                Picker("", selection: m.lb(\.fontFamily)) {
+                    ForEach(Fonts.favorites, id: \.self) { Text($0).tag($0) }
+                    Divider()
+                    ForEach(Fonts.others, id: \.self) { Text($0).tag($0) }
+                }.labelsHidden()
+            }
+            SliderRow("サイズ", m.lb(\.size), 6...600)
+            Row("文字色") { ColorPicker("", selection: m.lb(\.color).color, supportsOpacity: false).labelsHidden(); Spacer() }
+            Row("スタイル") {
+                Toggle(isOn: m.lb(\.bold)) { Text("B").bold() }.toggleStyle(.button)
+                Toggle(isOn: m.lb(\.italic)) { Text("I").italic() }.toggleStyle(.button)
+                Picker("", selection: m.lb(\.align)) {
+                    Image(systemName: "text.alignleft").tag(TextAlign.left)
+                    Image(systemName: "text.aligncenter").tag(TextAlign.center)
+                    Image(systemName: "text.alignright").tag(TextAlign.right)
+                }.pickerStyle(.segmented).labelsHidden()
+            }
+            SliderRow("行間", m.lb(\.lineHeight), 0.7...3, step: 0.05)
+            SliderRow("字間", m.lb(\.letter), -20...100)
+            Row("フチ色") { ColorPicker("", selection: m.lb(\.strokeColor).color, supportsOpacity: false).labelsHidden(); Spacer() }
+            SliderRow("フチ太さ", m.lb(\.strokeW), 0...60)
+            Row("影") { Toggle("", isOn: m.lb(\.shadow)).labelsHidden(); Spacer() }
+            Row("背景") {
+                Toggle("", isOn: m.lb(\.bgOn)).labelsHidden()
+                ColorPicker("", selection: m.lb(\.bgColor).color, supportsOpacity: true).labelsHidden()
+                Spacer()
+            }
+            Button("画像化 (ラスタライズ)") { m.rasterizeActive() }.controlSize(.small)
+        }
+        .onAppear { if m.wantsTextFocus { focus() } }
+        .onChange(of: m.wantsTextFocus) { _, v in if v { focus() } }
+    }
+
+    private func focus() {
+        m.wantsTextFocus = false
+        DispatchQueue.main.async {
+            focused = true
+            DispatchQueue.main.async { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
+        }
+    }
+}
+
+struct TransformSection: View {
+    @EnvironmentObject var m: EditorModel
+
+    private func fitLayer(cover: Bool) {
+        m.mutateActive(now: true) { l in
+            let s = m.R.size(l)
+            l.rot = 0
+            let sx = Double(m.docW) / s.width, sy = Double(m.docH) / s.height
+            l.scale = cover ? max(sx, sy) : min(sx, sy)
+            l.cx = Double(m.docW) / 2; l.cy = Double(m.docH) / 2
+        }
+    }
+
+    var body: some View {
+        PanelSection("変形") {
+            Grid(horizontalSpacing: 8, verticalSpacing: 6) {
+                GridRow { NumField("X", m.posBinding(0)); NumField("Y", m.posBinding(1)) }
+                GridRow {
+                    NumField("拡大 %", Binding(get: { (m.active?.scale ?? 1) * 100 }, set: { v in m.mutateActive { $0.scale = max(0.005, v / 100) } }))
+                    NumField("回転 °", Binding(get: { m.active?.rot ?? 0 }, set: { v in m.mutateActive { $0.rot = normDeg(v) } }))
+                }
+            }
+            if let a = m.active {
+                let s = m.R.size(a)
+                Text("表示サイズ：\(Int((s.width * a.scale).rounded())) × \(Int((s.height * a.scale).rounded())) px")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            ButtonGrid(items: [
+                ("⟲ 90°", { m.mutateActive(now: true) { $0.rot = normDeg($0.rot - 90) } }),
+                ("⟳ 90°", { m.mutateActive(now: true) { $0.rot = normDeg($0.rot + 90) } }),
+                ("⇋ 左右反転", { m.mutateActive(now: true) { $0.flipX.toggle() } }),
+                ("⇵ 上下反転", { m.mutateActive(now: true) { $0.flipY.toggle() } }),
+                ("中央に配置", { m.mutateActive(now: true) { $0.cx = Double(m.docW) / 2; $0.cy = Double(m.docH) / 2 } }),
+                ("全体に収める", { fitLayer(cover: false) }),
+                ("全面を覆う", { fitLayer(cover: true) }),
+                ("リセット", { m.mutateActive(now: true) { $0.scale = 1; $0.rot = 0; $0.flipX = false; $0.flipY = false } }),
+            ])
+        }
+    }
+}
+
+struct AdjustSection: View {
+    @EnvironmentObject var m: EditorModel
+
+    private func preset(_ f: @escaping (inout Filters) -> Void) -> () -> Void {
+        { m.mutateActive(now: true) { var x = Filters(); f(&x); $0.filters = x } }
+    }
+
+    var body: some View {
+        PanelSection("色調補正・フィルター") {
+            SliderRow("明るさ", m.lb(\.filters.brightness), 0...200)
+            SliderRow("コントラスト", m.lb(\.filters.contrast), 0...200)
+            SliderRow("彩度", m.lb(\.filters.saturate), 0...200)
+            SliderRow("色相", m.lb(\.filters.hue), -180...180)
+            SliderRow("ぼかし", m.lb(\.filters.blur), 0...40)
+            SliderRow("モノクロ", m.lb(\.filters.grayscale), 0...100)
+            SliderRow("セピア", m.lb(\.filters.sepia), 0...100)
+            SliderRow("階調反転", m.lb(\.filters.invert), 0...100)
+            ButtonGrid(items: [
+                ("元に戻す", preset { _ in }),
+                ("モノクロ", preset { $0.grayscale = 100; $0.contrast = 110 }),
+                ("セピア", preset { $0.sepia = 80; $0.contrast = 105 }),
+                ("ビビッド", preset { $0.saturate = 150; $0.contrast = 115 }),
+                ("ソフト", preset { $0.brightness = 108; $0.contrast = 85; $0.saturate = 85 }),
+                ("クール", preset { $0.hue = -15; $0.saturate = 110; $0.brightness = 103 }),
+                ("ウォーム", preset { $0.sepia = 25; $0.saturate = 120 }),
+            ])
+        }
+    }
+}
+
+struct CanvasSection: View {
+    @EnvironmentObject var m: EditorModel
+    let open: Bool
+
+    var body: some View {
+        PanelSection("キャンバス", open: open) {
+            Text("サイズ：\(m.docW) × \(m.docH) px").font(.system(size: 11)).foregroundStyle(.secondary)
+            Row("背景透明") {
+                Toggle("", isOn: Binding(get: { m.bg == nil }, set: { m.bg = $0 ? nil : m.lastBg; m.commit() })).labelsHidden()
+                Spacer()
+            }
+            Row("背景色") {
+                ColorPicker("", selection: Binding(get: { (m.bg ?? m.lastBg).color },
+                                                   set: { m.bg = RGBA($0); m.lastBg = RGBA($0); m.scheduleCommit() }),
+                            supportsOpacity: false).labelsHidden()
+                Spacer()
+            }
+            ButtonGrid(items: [
+                ("サイズ変更…", { m.showResize = true }),
+                ("⟲ 90° 回転", { m.rotateDoc(-1) }),
+                ("⟳ 90° 回転", { m.rotateDoc(1) }),
+                ("⇋ 左右反転", { m.flipDoc(horizontal: true) }),
+                ("⇵ 上下反転", { m.flipDoc(horizontal: false) }),
+            ])
+        }
+    }
+}
+
+// MARK: layers
+
+struct LayersPanel: View {
+    @EnvironmentObject var m: EditorModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("レイヤー").font(.system(size: 12, weight: .semibold))
+                Spacer()
+                if m.hasDoc { Text("\(m.layers.count) 枚").font(.system(size: 11)).foregroundStyle(.secondary) }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+
+            if m.hasDoc && m.layers.isEmpty {
+                Text("レイヤーはまだありません。画像を追加するか、文字ツールで作成できます。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 12)
+                Spacer()
+            } else {
+                List(selection: Binding<Int?>(get: { m.activeId }, set: { m.setActive($0) })) {
+                    ForEach(m.layers.reversed()) { l in
+                        LayerRow(layer: l).tag(l.id as Int?)
+                    }
+                    .onMove { m.moveDisplayed(from: $0, to: $1) }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+
+            Divider()
+            HStack(spacing: 6) {
+                let i = m.activeIndex
+                Button { m.moveLayer(1) } label: { Image(systemName: "chevron.up").frame(maxWidth: .infinity) }
+                    .disabled(i == nil || i == m.layers.count - 1).help("上へ")
+                Button { m.moveLayer(-1) } label: { Image(systemName: "chevron.down").frame(maxWidth: .infinity) }
+                    .disabled(i == nil || i == 0).help("下へ")
+                Button { m.duplicateLayer() } label: { Image(systemName: "plus.square.on.square").frame(maxWidth: .infinity) }
+                    .disabled(i == nil).help("複製 (⌘J)")
+                Button { m.deleteLayer() } label: { Image(systemName: "trash").frame(maxWidth: .infinity) }
+                    .disabled(i == nil).help("削除 (Delete)")
+            }
+            .controlSize(.regular)
+            .padding(8)
+        }
+    }
+}
+
+struct LayerRow: View {
+    @EnvironmentObject var m: EditorModel
+    let layer: Layer
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { m.toggleVisible(layer.id) } label: {
+                Image(systemName: layer.visible ? "eye" : "eye.slash")
+                    .foregroundStyle(layer.visible ? .primary : .secondary)
+                    .frame(width: 20)
+            }
+            .buttonStyle(.plain)
+            .help("表示 / 非表示")
+            Image(decorative: m.R.thumb(layer), scale: 2)
+                .resizable().aspectRatio(contentMode: .fit)
+                .frame(width: 44, height: 32)
+                .background(Color(white: 0.85))
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+                .opacity(layer.visible ? 1 : 0.45)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(layer.name).lineLimit(1).truncationMode(.tail)
+                Text(layer.kindLabel).font(.system(size: 10.5)).foregroundStyle(.secondary)
+            }
+            .opacity(layer.visible ? 1 : 0.45)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 2)
+    }
+}

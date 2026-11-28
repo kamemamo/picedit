@@ -1,0 +1,238 @@
+import AppKit
+import CoreImage
+import CoreText
+
+/// Draws layers with CoreGraphics. All document drawing uses a y-down coordinate system
+/// (origin at the top-left of the canvas), like the web version.
+@MainActor
+final class Renderer {
+    static let shared = Renderer()
+
+    let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+    lazy var ci = CIContext(options: [.workingColorSpace: cs, .outputColorSpace: cs])
+
+    private var textCache: [Int: (key: String, img: CGImage)] = [:]
+    private var filterCache: [Int: (src: ObjectIdentifier, f: Filters, img: CGImage)] = [:]
+    private var thumbCache: [Int: (src: ObjectIdentifier, img: CGImage)] = [:]
+
+    // MARK: contexts
+
+    func context(_ w: Int, _ h: Int) -> CGContext {
+        let c = CGContext(data: nil, width: max(1, w), height: max(1, h), bitsPerComponent: 8, bytesPerRow: 0,
+                          space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.interpolationQuality = .high
+        return c
+    }
+
+    /// Bitmap context whose coordinates are y-down.
+    func flippedContext(_ w: Int, _ h: Int) -> CGContext {
+        let c = context(w, h)
+        c.translateBy(x: 0, y: CGFloat(max(1, h)))
+        c.scaleBy(x: 1, y: -1)
+        return c
+    }
+
+    /// Draws an image upright inside a rect of a y-down context.
+    static func drawUpright(_ ctx: CGContext, _ img: CGImage, _ r: CGRect) {
+        ctx.saveGState()
+        ctx.translateBy(x: r.minX, y: r.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(img, in: CGRect(origin: .zero, size: r.size))
+        ctx.restoreGState()
+    }
+
+    /// Re-draws any image into a plain sRGB RGBA bitmap.
+    func normalize(_ img: CGImage) -> CGImage {
+        let c = context(img.width, img.height)
+        c.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        return c.makeImage() ?? img
+    }
+
+    // MARK: layer sources
+
+    func source(_ l: Layer) -> CGImage {
+        switch l.kind {
+        case .image:
+            return l.image ?? context(1, 1).makeImage()!
+        case .text:
+            let key = l.textKey
+            if let c = textCache[l.id], c.key == key { return c.img }
+            let img = renderText(l)
+            textCache[l.id] = (key, img)
+            return img
+        }
+    }
+
+    func size(_ l: Layer) -> CGSize {
+        let s = source(l)
+        return CGSize(width: s.width, height: s.height)
+    }
+
+    func invalidateText() { textCache.removeAll() }
+
+    func makeFont(_ l: Layer) -> CTFont {
+        let fm = NSFontManager.shared
+        var f: NSFont = fm.font(withFamily: l.fontFamily, traits: [], weight: 5, size: l.size)
+            ?? NSFont(name: l.fontFamily, size: l.size) ?? .systemFont(ofSize: l.size)
+        if l.bold { f = fm.convert(f, toHaveTrait: .boldFontMask) }
+        if l.italic {
+            let it = fm.convert(f, toHaveTrait: .italicFontMask)
+            if fm.traits(of: it).contains(.italicFontMask) {
+                f = it
+            } else {
+                // Japanese fonts have no italic: slant it.
+                var m = CGAffineTransform(a: 1, b: 0, c: 0.21, d: 1, tx: 0, ty: 0)
+                return CTFontCreateCopyWithAttributes(f as CTFont, l.size, &m, nil)
+            }
+        }
+        return f as CTFont
+    }
+
+    func renderText(_ l: Layer) -> CGImage {
+        let font = makeFont(l)
+        let fgKey = NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .kern: l.letter, fgKey: true]
+        let strs = l.text.components(separatedBy: "\n")
+        let lines = strs.map { CTLineCreateWithAttributedString(NSAttributedString(string: $0.isEmpty ? " " : $0, attributes: attrs)) }
+        let widths = lines.map { CGFloat(CTLineGetTypographicBounds($0, nil, nil, nil)) }
+        let maxW = max(1, widths.max() ?? 1)
+        let asc = CTFontGetAscent(font), desc = CTFontGetDescent(font)
+        let lh = CGFloat(l.size * l.lineHeight)
+        let n = CGFloat(lines.count)
+        let bgPad = l.bgOn ? CGFloat(l.size) * 0.35 : 0
+        let pad = ceil(CGFloat(l.strokeW) + (l.shadow ? CGFloat(l.size) * 0.25 + 4 : 0) + bgPad + 4)
+        let W = Int(ceil(maxW + pad * 2)), H = Int(ceil(lh * n + pad * 2))
+        let ctx = context(W, H) // y-up (CoreText's natural orientation)
+
+        if l.bgOn {
+            let r = CGRect(x: pad - bgPad, y: pad - bgPad, width: maxW + bgPad * 2, height: lh * n + bgPad * 2)
+            let rad = min(CGFloat(l.size) * 0.2, r.width / 2 - 0.01, r.height / 2 - 0.01)
+            ctx.addPath(CGPath(roundedRect: r, cornerWidth: max(0, rad), cornerHeight: max(0, rad), transform: nil))
+            ctx.setFillColor(l.bgColor.cg)
+            ctx.fillPath()
+        }
+
+        ctx.textMatrix = .identity
+        ctx.setLineJoin(.round)
+        ctx.setFillColor(l.color.cg)
+        ctx.setStrokeColor(l.strokeColor.cg)
+        ctx.setLineWidth(CGFloat(l.strokeW) * 2)
+
+        func drawAll(_ mode: CGTextDrawingMode) {
+            ctx.setTextDrawingMode(mode)
+            for (i, line) in lines.enumerated() {
+                let baseDown = pad + lh * CGFloat(i) + lh / 2 + (asc - desc) / 2
+                let x: CGFloat
+                switch l.align {
+                case .left: x = pad
+                case .right: x = CGFloat(W) - pad - widths[i]
+                case .center: x = (CGFloat(W) - widths[i]) / 2
+                }
+                ctx.textPosition = CGPoint(x: x, y: CGFloat(H) - baseDown)
+                CTLineDraw(line, ctx)
+            }
+        }
+        if l.shadow {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: l.size * 0.06, height: -l.size * 0.06), blur: l.size * 0.15,
+                          color: CGColor(gray: 0, alpha: 0.65))
+            drawAll(l.strokeW > 0 ? .fillStroke : .fill)
+            ctx.restoreGState()
+        }
+        if l.strokeW > 0 { drawAll(.stroke) }
+        drawAll(.fill)
+        return ctx.makeImage()!
+    }
+
+    // MARK: filters
+
+    func filtered(_ l: Layer) -> CGImage {
+        let src = source(l)
+        if l.filters.isIdentity { return src }
+        let sid = ObjectIdentifier(src)
+        if let c = filterCache[l.id], c.src == sid, c.f == l.filters { return c.img }
+        let f = l.filters
+        var img = CIImage(cgImage: src)
+        let ext = img.extent
+        if f.brightness != 100 {
+            let s = f.brightness / 100
+            img = img.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: s, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: s, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: s, w: 0),
+            ])
+        }
+        let sat = (f.saturate / 100) * (1 - f.grayscale / 100)
+        if f.contrast != 100 || sat != 1 {
+            img = img.applyingFilter("CIColorControls", parameters: [
+                kCIInputSaturationKey: sat, kCIInputContrastKey: f.contrast / 100, kCIInputBrightnessKey: 0,
+            ])
+        }
+        if f.hue != 0 { img = img.applyingFilter("CIHueAdjust", parameters: [kCIInputAngleKey: f.hue * .pi / 180]) }
+        if f.sepia > 0 { img = img.applyingFilter("CISepiaTone", parameters: [kCIInputIntensityKey: f.sepia / 100]) }
+        if f.invert > 0 {
+            let inv = img.applyingFilter("CIColorInvert")
+            img = f.invert >= 100 ? inv : inv.applyingFilter("CIDissolveTransition", parameters: [
+                kCIInputTargetImageKey: img, kCIInputTimeKey: 1 - f.invert / 100,
+            ])
+        }
+        if f.blur > 0 { img = img.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: f.blur]) }
+        guard let out = ci.createCGImage(img.cropped(to: ext), from: ext) else { return src }
+        filterCache[l.id] = (sid, f, out)
+        return out
+    }
+
+    // MARK: drawing
+
+    /// Draws one layer into a y-down context in document coordinates.
+    /// `raw` ignores visibility, opacity, blend mode and filters (used for cutting pixels out).
+    func drawLayer(_ l: Layer, in ctx: CGContext, raw: Bool = false) {
+        guard l.visible || raw else { return }
+        let src = raw ? source(l) : filtered(l)
+        let w = CGFloat(src.width), h = CGFloat(src.height)
+        ctx.saveGState()
+        if !raw {
+            ctx.setAlpha(l.opacity)
+            ctx.setBlendMode(l.blend.cg)
+        }
+        ctx.translateBy(x: l.cx, y: l.cy)
+        ctx.rotate(by: l.rot * .pi / 180)
+        ctx.scaleBy(x: l.scale * (l.flipX ? -1 : 1), y: l.scale * (l.flipY ? -1 : 1))
+        ctx.interpolationQuality = .high
+        Renderer.drawUpright(ctx, src, CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
+        ctx.restoreGState()
+    }
+
+    func compose(layers: [Layer], bg: RGBA?, w: Int, h: Int, in ctx: CGContext) {
+        if let bg {
+            ctx.setFillColor(bg.cg)
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        for l in layers { drawLayer(l, in: ctx) }
+    }
+
+    /// The whole document rendered at `scale`.
+    func composite(layers: [Layer], bg: RGBA?, w: Int, h: Int, scale k: CGFloat, opaque: Bool = false) -> CGImage? {
+        let W = max(1, Int((CGFloat(w) * k).rounded())), H = max(1, Int((CGFloat(h) * k).rounded()))
+        let ctx = flippedContext(W, H)
+        if opaque && bg == nil {
+            ctx.setFillColor(.white)
+            ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
+        }
+        ctx.scaleBy(x: CGFloat(W) / CGFloat(w), y: CGFloat(H) / CGFloat(h))
+        compose(layers: layers, bg: bg, w: w, h: h, in: ctx)
+        return ctx.makeImage()
+    }
+
+    func thumb(_ l: Layer) -> CGImage {
+        let src = source(l)
+        let sid = ObjectIdentifier(src)
+        if let c = thumbCache[l.id], c.src == sid { return c.img }
+        let f = min(88 / CGFloat(src.width), 64 / CGFloat(src.height), 1)
+        let ctx = context(Int(max(1, CGFloat(src.width) * f)), Int(max(1, CGFloat(src.height) * f)))
+        ctx.draw(src, in: CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
+        let img = ctx.makeImage()!
+        thumbCache[l.id] = (sid, img)
+        return img
+    }
+}

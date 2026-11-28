@@ -1,0 +1,502 @@
+import SwiftUI
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+
+@MainActor
+final class EditorModel: ObservableObject {
+    static let shared = EditorModel()
+    let R = Renderer.shared
+
+    // document
+    @Published var hasDoc = false
+    @Published var docW = 0 { didSet { contentVersion += 1 } }
+    @Published var docH = 0 { didSet { contentVersion += 1 } }
+    @Published var bg: RGBA? = nil { didSet { contentVersion += 1 } }
+    @Published var layers: [Layer] = [] { didSet { contentVersion += 1 } }
+    @Published var activeId: Int?
+
+    // editor
+    @Published var tool: Tool = .move { didSet { if tool != .crop, crop != nil { crop = nil } } }
+    @Published var crop: CGRect?
+    @Published var cropAspect = "0"
+    @Published var zoom: CGFloat = 1
+    @Published var offset: CGPoint = .zero
+    @Published var showNew = false
+    @Published var showResize = false
+    @Published var showExport = false
+    @Published var toast: String?
+    @Published var wantsTextFocus = false
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+
+    /// Bumped whenever anything that affects the rendered pixels changes.
+    var contentVersion = 0
+    var viewSize = CGSize(width: 900, height: 700)
+    var lastBg = RGBA.white
+
+    private var history: [Snapshot] = []
+    private var hIndex = -1
+    private var uid = 1
+    private var commitTask: Task<Void, Never>?
+
+    var activeIndex: Int? { layers.firstIndex { $0.id == activeId } }
+    var active: Layer? { activeIndex.map { layers[$0] } }
+    var isDirty: Bool { hIndex > 0 || commitTask != nil }
+
+    private func newId() -> Int { defer { uid += 1 }; return uid }
+
+    // MARK: history
+
+    private func snapshot() -> Snapshot { Snapshot(w: docW, h: docH, bg: bg, layers: layers, activeId: activeId) }
+
+    func commit() {
+        commitTask?.cancel(); commitTask = nil
+        guard hasDoc else { return }
+        history = Array(history.prefix(hIndex + 1))
+        history.append(snapshot())
+        if history.count > 80 { history.removeFirst() }
+        hIndex = history.count - 1
+        updateUndo()
+    }
+
+    /// Commit after edits settle (sliders, typing).
+    func scheduleCommit() {
+        commitTask?.cancel()
+        canUndo = true
+        commitTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if Task.isCancelled { return }
+            self?.commit()
+        }
+    }
+
+    private func updateUndo() { canUndo = hIndex > 0; canRedo = hIndex < history.count - 1 }
+
+    private func restore(_ s: Snapshot) {
+        let sizeChanged = s.w != docW || s.h != docH
+        docW = s.w; docH = s.h; bg = s.bg; layers = s.layers; activeId = s.activeId; crop = nil
+        if sizeChanged { fit() }
+        updateUndo()
+    }
+
+    func undo() {
+        if commitTask != nil { commit() }
+        guard hIndex > 0 else { return }
+        hIndex -= 1; restore(history[hIndex]); showToast("元に戻しました")
+    }
+
+    func redo() {
+        guard hIndex < history.count - 1 else { return }
+        hIndex += 1; restore(history[hIndex]); showToast("やり直しました")
+    }
+
+    func showToast(_ s: String) {
+        toast = s
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if self?.toast == s { self?.toast = nil }
+        }
+    }
+
+    // MARK: layer bindings for the panel
+
+    func lb<T>(_ kp: WritableKeyPath<Layer, T>) -> Binding<T> {
+        Binding(
+            get: { [unowned self] in self.active?[keyPath: kp] ?? Layer.placeholder[keyPath: kp] },
+            set: { [unowned self] v in
+                guard let i = self.activeIndex else { return }
+                self.layers[i][keyPath: kp] = v
+                self.scheduleCommit()
+            })
+    }
+
+    var nameBinding: Binding<String> {
+        Binding(get: { [unowned self] in self.active?.name ?? "" },
+                set: { [unowned self] v in self.mutateActive { $0.name = v; $0.autoName = false } })
+    }
+
+    var textBinding: Binding<String> {
+        Binding(get: { [unowned self] in self.active?.text ?? "" },
+                set: { [unowned self] v in
+                    self.mutateActive { l in
+                        l.text = v
+                        if l.autoName { l.name = String((v.components(separatedBy: "\n").first ?? "").prefix(20)).isEmpty ? "テキスト" : String((v.components(separatedBy: "\n").first ?? "").prefix(20)) }
+                    }
+                })
+    }
+
+    /// X (0) or Y (1) of the layer's top-left corner.
+    func posBinding(_ axis: Int) -> Binding<Double> {
+        Binding(
+            get: { [unowned self] in
+                guard let l = self.active else { return 0 }
+                let s = self.R.size(l)
+                return (axis == 0 ? l.cx - s.width * l.scale / 2 : l.cy - s.height * l.scale / 2).rounded()
+            },
+            set: { [unowned self] v in
+                guard let l = self.active else { return }
+                let s = self.R.size(l)
+                self.mutateActive { if axis == 0 { $0.cx = v + s.width * l.scale / 2 } else { $0.cy = v + s.height * l.scale / 2 } }
+            })
+    }
+
+    func mutateActive(now: Bool = false, _ f: (inout Layer) -> Void) {
+        guard let i = activeIndex else { return }
+        f(&layers[i])
+        if now { commit() } else { scheduleCommit() }
+    }
+
+    func mutate(_ id: Int, _ f: (inout Layer) -> Void) {
+        guard let i = layers.firstIndex(where: { $0.id == id }) else { return }
+        f(&layers[i])
+    }
+
+    // MARK: document
+
+    func newDoc(w: Int, h: Int, bg: RGBA?) {
+        docW = max(1, w); docH = max(1, h); self.bg = bg
+        layers = []; activeId = nil; crop = nil; tool = .move
+        history = []; hIndex = -1
+        hasDoc = true
+        fit(); commit()
+    }
+
+    func addLayer(_ l: Layer) {
+        let idx = activeIndex.map { $0 + 1 } ?? layers.count
+        layers.insert(l, at: idx)
+        activeId = l.id
+    }
+
+    func setActive(_ id: Int?) {
+        if commitTask != nil { commit() }
+        activeId = id
+    }
+
+    func deleteLayer() {
+        guard let i = activeIndex else { return }
+        layers.remove(at: i)
+        activeId = layers.isEmpty ? nil : layers[min(i, layers.count - 1)].id
+        commit()
+    }
+
+    func duplicateLayer() {
+        guard var c = active else { return }
+        c.id = newId(); c.name += " のコピー"; c.autoName = false; c.cx += 20; c.cy += 20
+        addLayer(c); commit()
+    }
+
+    func moveLayer(_ dir: Int) {
+        guard let i = activeIndex else { return }
+        let j = i + dir
+        guard j >= 0, j < layers.count else { return }
+        layers.swapAt(i, j); commit()
+    }
+
+    /// Reorder using indices of the displayed (top-first) list.
+    func moveDisplayed(from: IndexSet, to: Int) {
+        var disp = Array(layers.reversed())
+        disp.move(fromOffsets: from, toOffset: to)
+        layers = disp.reversed(); commit()
+    }
+
+    func toggleVisible(_ id: Int) { mutate(id) { $0.visible.toggle() }; commit() }
+
+    func addText(at p: CGPoint) {
+        var l = Layer(id: newId(), kind: .text, name: "テキスト")
+        let size = clampv((Double(min(docW, docH)) / 10).rounded(), 24, 400)
+        l.size = size; l.strokeW = max(1, (size * 0.05).rounded())
+        l.fontFamily = Fonts.favorites.first ?? "Helvetica Neue"
+        l.cx = p.x; l.cy = p.y
+        addLayer(l); tool = .move; commit()
+        wantsTextFocus = true
+    }
+
+    func addImage(_ img: CGImage, name: String) {
+        if !hasDoc { newDoc(w: img.width, h: img.height, bg: nil) }
+        var l = Layer(id: newId(), kind: .image, name: name)
+        l.image = img
+        l.cx = Double(docW) / 2; l.cy = Double(docH) / 2
+        l.scale = min(1, Double(docW) / Double(img.width), Double(docH) / Double(img.height))
+        addLayer(l)
+        if tool == .crop { tool = .move }
+        commit()
+    }
+
+    func rasterize(_ l: inout Layer) {
+        guard l.kind != .image else { return }
+        l.image = R.source(l)
+        l.kind = .image
+    }
+
+    func rasterizeActive() { mutateActive(now: true) { rasterize(&$0) } }
+
+    func rotateDoc(_ dir: Int) {
+        let w0 = Double(docW), h0 = Double(docH)
+        layers = layers.map { l in
+            var l = l
+            let x = l.cx, y = l.cy
+            if dir > 0 { l.cx = h0 - y; l.cy = x } else { l.cx = y; l.cy = w0 - x }
+            l.rot = normDeg(l.rot + 90 * Double(dir))
+            return l
+        }
+        (docW, docH) = (docH, docW); crop = nil; fit(); commit()
+    }
+
+    func flipDoc(horizontal: Bool) {
+        layers = layers.map { l in
+            var l = l
+            if horizontal { l.cx = Double(docW) - l.cx; l.flipX.toggle() } else { l.cy = Double(docH) - l.cy; l.flipY.toggle() }
+            l.rot = normDeg(-l.rot)
+            return l
+        }
+        commit()
+    }
+
+    func resizeDoc(w W: Int, h H: Int, scaleContent: Bool) {
+        let sx = Double(W) / Double(docW), sy = Double(H) / Double(docH)
+        let dx = Double(W - docW) / 2, dy = Double(H - docH) / 2
+        layers = layers.map { l in
+            var l = l
+            if scaleContent { l.cx *= sx; l.cy *= sy; l.scale *= (sx * sy).squareRoot() } else { l.cx += dx; l.cy += dy }
+            return l
+        }
+        docW = W; docH = H; crop = nil; fit(); commit()
+    }
+
+    // MARK: geometry
+
+    func corners(_ l: Layer) -> [CGPoint] {
+        let s = R.size(l), r = l.rot * .pi / 180, c = cos(r), sn = sin(r), k = l.scale
+        return [(-s.width / 2, -s.height / 2), (s.width / 2, -s.height / 2), (s.width / 2, s.height / 2), (-s.width / 2, s.height / 2)]
+            .map { CGPoint(x: l.cx + ($0.0 * c - $0.1 * sn) * k, y: l.cy + ($0.0 * sn + $0.1 * c) * k) }
+    }
+
+    func hit(_ l: Layer, _ p: CGPoint) -> Bool {
+        let s = R.size(l), r = -l.rot * .pi / 180
+        let dx = p.x - l.cx, dy = p.y - l.cy
+        let lx = (dx * cos(r) - dy * sin(r)) / l.scale, ly = (dx * sin(r) + dy * cos(r)) / l.scale
+        return abs(lx) <= s.width / 2 && abs(ly) <= s.height / 2
+    }
+
+    func topHit(_ p: CGPoint) -> Layer? { layers.last { $0.visible && hit($0, p) } }
+
+    func clampDoc(_ p: CGPoint) -> CGPoint { CGPoint(x: clampv(p.x, 0, CGFloat(docW)), y: clampv(p.y, 0, CGFloat(docH))) }
+
+    // MARK: view
+
+    func toDoc(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - offset.x) / zoom, y: (p.y - offset.y) / zoom) }
+    func toView(_ p: CGPoint) -> CGPoint { CGPoint(x: offset.x + p.x * zoom, y: offset.y + p.y * zoom) }
+
+    func fit() {
+        guard hasDoc else { return }
+        let W = viewSize.width, H = viewSize.height
+        zoom = max(0.01, min((W - 60) / CGFloat(docW), (H - 60) / CGFloat(docH), 1))
+        offset = CGPoint(x: (W - CGFloat(docW) * zoom) / 2, y: (H - CGFloat(docH) * zoom) / 2)
+    }
+
+    func zoomBy(_ f: CGFloat, at sp: CGPoint? = nil) {
+        guard hasDoc else { return }
+        let s = sp ?? CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)
+        let p = toDoc(s)
+        zoom = clampv(zoom * f, 0.02, 32)
+        offset = CGPoint(x: s.x - p.x * zoom, y: s.y - p.y * zoom)
+    }
+
+    func setZoom(_ z: CGFloat) { zoomBy(z / zoom) }
+
+    // MARK: crop
+
+    var aspectValue: CGFloat {
+        if cropAspect == "orig" {
+            if let a = active, a.kind == .image, let img = a.image { return CGFloat(img.width) / CGFloat(img.height) }
+            return CGFloat(docW) / CGFloat(docH)
+        }
+        return CGFloat(Double(cropAspect) ?? 0)
+    }
+
+    var cropInt: CGRect? {
+        guard let c = crop else { return nil }
+        let x = c.minX.rounded(), y = c.minY.rounded()
+        return CGRect(x: x, y: y, width: max(1, c.maxX.rounded() - x), height: max(1, c.maxY.rounded() - y))
+    }
+
+    func setAspect(_ v: String) {
+        cropAspect = v
+        let ar = aspectValue
+        guard ar > 0 else { return }
+        let base = crop ?? CGRect(x: 0, y: 0, width: docW, height: docH)
+        var w = base.width, h = w / ar
+        if h > base.height { h = base.height; w = h * ar }
+        let cx = base.midX, cy = base.midY
+        crop = CGRect(x: clampv(cx - w / 2, 0, CGFloat(docW) - w), y: clampv(cy - h / 2, 0, CGFloat(docH) - h), width: w, height: h)
+    }
+
+    func selectAll() {
+        crop = CGRect(x: 0, y: 0, width: docW, height: docH)
+        if aspectValue > 0 { setAspect(cropAspect) }
+    }
+
+    func rectFrom(_ a: CGPoint, _ b: CGPoint) -> CGRect {
+        let ar = aspectValue
+        var w = b.x - a.x, h = b.y - a.y
+        if ar > 0 {
+            let sw: CGFloat = w < 0 ? -1 : 1, sh: CGFloat = h < 0 ? -1 : 1
+            if abs(w) / ar > abs(h) { h = sh * abs(w) / ar } else { w = sw * abs(h) * ar }
+            let maxW = w > 0 ? CGFloat(docW) - a.x : a.x, maxH = h > 0 ? CGFloat(docH) - a.y : a.y
+            var f: CGFloat = 1
+            if abs(w) > 0 { f = min(f, maxW / abs(w)) }
+            if abs(h) > 0 { f = min(f, maxH / abs(h)) }
+            w *= f; h *= f
+        }
+        return CGRect(x: min(a.x, a.x + w), y: min(a.y, a.y + h), width: abs(w), height: abs(h))
+    }
+
+    func setCropField(_ k: Int, _ v: Double) {
+        guard var r = cropInt else { return }
+        let ar = aspectValue
+        switch k {
+        case 0: r.origin.x = v
+        case 1: r.origin.y = v
+        case 2: r.size.width = v; if ar > 0 { r.size.height = v / ar }
+        default: r.size.height = v; if ar > 0 { r.size.width = v * ar }
+        }
+        r.size.width = clampv(r.width, 1, CGFloat(docW)); r.size.height = clampv(r.height, 1, CGFloat(docH))
+        r.origin.x = clampv(r.minX, 0, CGFloat(docW) - r.width); r.origin.y = clampv(r.minY, 0, CGFloat(docH) - r.height)
+        crop = r
+    }
+
+    func cropCanvas() {
+        guard let r = cropInt else { return }
+        layers = layers.map { var l = $0; l.cx -= r.minX; l.cy -= r.minY; return l }
+        docW = Int(r.width); docH = Int(r.height); crop = nil
+        fit(); commit(); showToast("キャンバスをトリミングしました")
+    }
+
+    private func renderRegion(_ l: Layer, _ r: CGRect) -> CGImage {
+        let ctx = R.flippedContext(Int(r.width), Int(r.height))
+        ctx.translateBy(x: -r.minX, y: -r.minY)
+        R.drawLayer(l, in: ctx, raw: true)
+        return ctx.makeImage()!
+    }
+
+    /// Clears the pixels of `l` that fall inside the document rect `r`.
+    private func erase(_ l: inout Layer, _ r: CGRect) {
+        rasterize(&l)
+        guard let src = l.image else { return }
+        let w = CGFloat(src.width), h = CGFloat(src.height)
+        let ctx = R.flippedContext(src.width, src.height)
+        Renderer.drawUpright(ctx, src, CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.setBlendMode(.clear)
+        ctx.translateBy(x: w / 2, y: h / 2)
+        ctx.scaleBy(x: 1 / (l.scale * (l.flipX ? -1 : 1)), y: 1 / (l.scale * (l.flipY ? -1 : 1)))
+        ctx.rotate(by: -l.rot * .pi / 180)
+        ctx.translateBy(x: -l.cx, y: -l.cy)
+        ctx.fill(r)
+        l.image = ctx.makeImage()
+    }
+
+    private func needLayer() -> Int? {
+        if activeIndex == nil { showToast("対象のレイヤーを選択してください") }
+        return activeIndex
+    }
+
+    func cutToNewLayer(remove: Bool) {
+        guard let i = needLayer(), let r = cropInt else { return }
+        let a = layers[i]
+        var nl = Layer(id: newId(), kind: .image, name: a.name + (remove ? " (切り取り)" : " (コピー)"))
+        nl.image = renderRegion(a, r)
+        nl.cx = r.midX; nl.cy = r.midY; nl.opacity = a.opacity; nl.blend = a.blend; nl.filters = a.filters
+        if remove { erase(&layers[i], r) }
+        crop = nil; tool = .move
+        addLayer(nl); commit()
+        showToast(remove ? "切り取って新しいレイヤーにしました" : "コピーして新しいレイヤーにしました")
+    }
+
+    func trimLayer() {
+        guard let i = needLayer(), let r = cropInt else { return }
+        let img = renderRegion(layers[i], r)
+        layers[i].kind = .image; layers[i].image = img
+        layers[i].cx = r.midX; layers[i].cy = r.midY
+        layers[i].scale = 1; layers[i].rot = 0; layers[i].flipX = false; layers[i].flipY = false
+        crop = nil; tool = .move; commit(); showToast("レイヤーをトリミングしました")
+    }
+
+    func eraseInCrop() {
+        guard let i = needLayer(), let r = cropInt else { return }
+        erase(&layers[i], r); commit(); showToast("範囲内を消去しました")
+    }
+
+    // MARK: files
+
+    func loadImage(url: URL) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let w = props?[kCGImagePropertyPixelWidth] as? Int ?? 0, h = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, // apply EXIF orientation
+            kCGImageSourceThumbnailMaxPixelSize: max(w, h, 1),
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return R.normalize(img)
+    }
+
+    func load(urls: [URL]) {
+        for u in urls {
+            if let img = loadImage(url: u) { addImage(img, name: u.deletingPathExtension().lastPathComponent) }
+            else { showToast("\(u.lastPathComponent) を開けませんでした") }
+        }
+    }
+
+    func openPanel() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.image]
+        p.allowsMultipleSelection = true
+        p.message = "開く画像を選んでください（キャンバスがある場合はレイヤーとして追加されます）"
+        if p.runModal() == .OK { load(urls: p.urls) }
+    }
+
+    func pasteFromClipboard() {
+        let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            load(urls: urls); return
+        }
+        if let img = NSImage(pasteboard: pb), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            addImage(R.normalize(cg), name: "貼り付け画像"); return
+        }
+        showToast("クリップボードに画像がありません")
+    }
+
+    func renderExport(scale: CGFloat, opaque: Bool) -> CGImage? {
+        R.composite(layers: layers, bg: bg, w: docW, h: docH, scale: scale, opaque: opaque)
+    }
+
+    func copyToClipboard(scale: CGFloat) {
+        guard let img = renderExport(scale: scale, opaque: false) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))])
+        showToast("クリップボードにコピーしました")
+    }
+
+    func export(type: UTType, quality: Double, scale: CGFloat, name: String) {
+        let opaque = type != .png && type != .tiff
+        guard let img = renderExport(scale: scale, opaque: opaque) else { return }
+        let p = NSSavePanel()
+        p.allowedContentTypes = [type]
+        p.nameFieldStringValue = name
+        p.canCreateDirectories = true
+        guard p.runModal() == .OK, let url = p.url else { return }
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+            showToast("書き出しに失敗しました"); return
+        }
+        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        if CGImageDestinationFinalize(dest) { showToast("書き出しました") } else { showToast("書き出しに失敗しました") }
+    }
+
+    var suggestedName: String {
+        (layers.first { $0.kind == .image }?.name ?? "image") + "_edit"
+    }
+}
