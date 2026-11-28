@@ -19,6 +19,12 @@ struct ColorSettings: Hashable, Codable, CustomStringConvertible {
     var shadows = 0.0         // -1...1
     var shadowRange = 0.25    // brightness range the shadow control touches
     var vibrance = 0.0        // -1...1
+    var saturation = 0.0      // -1...1
+    // levels (sRGB gamma space, 0...1) and tone curve, applied as one 1-D table
+    var levelsBlack = 0.0
+    var levelsGamma = 1.0     // 1 = unchanged; larger = brighter midtones
+    var levelsWhite = 1.0
+    var curve: [CurvePoint] = []   // empty = straight line
     var hsl = ColorAdjustments()
     var lookID: String?       // a RawLab look (3D LUT) by id
     var lookName: String?     // kept so the panel can show it even if the look is missing
@@ -26,11 +32,11 @@ struct ColorSettings: Hashable, Codable, CustomStringConvertible {
 
     var isIdentity: Bool {
         exposure == 0 && temperature == 0 && tint == 0 && contrast == 0 && highlights == 0 && shadows == 0
-            && vibrance == 0 && hsl.isZero && (lookID == nil || lookStrength == 0)
+            && vibrance == 0 && saturation == 0 && !hasToneAdjustments && hsl.isZero && (lookID == nil || lookStrength == 0)
     }
 
     var description: String {
-        "\(exposure)|\(temperature)|\(tint)|\(contrast)|\(highlights)|\(shadows)|\(shadowRange)|\(vibrance)|\(hsl.values.map { "\($0.hue),\($0.saturation),\($0.luminance)" })|\(lookID ?? "")|\(lookStrength)"
+        "\(exposure)|\(temperature)|\(tint)|\(contrast)|\(highlights)|\(shadows)|\(shadowRange)|\(vibrance)|\(saturation)|\(levelsBlack),\(levelsGamma),\(levelsWhite)|\(curve.map { "\($0.x),\($0.y)" })|\(hsl.values.map { "\($0.hue),\($0.saturation),\($0.luminance)" })|\(lookID ?? "")|\(lookStrength)"
     }
 
     init() {}
@@ -47,10 +53,87 @@ struct ColorSettings: Hashable, Codable, CustomStringConvertible {
         shadows = try v(.shadows) ?? 0
         shadowRange = try v(.shadowRange) ?? 0.25
         vibrance = try v(.vibrance) ?? 0
+        saturation = try v(.saturation) ?? 0
+        levelsBlack = try v(.levelsBlack) ?? 0
+        levelsGamma = try v(.levelsGamma) ?? 1
+        levelsWhite = try v(.levelsWhite) ?? 1
+        curve = try v(.curve) ?? []
         hsl = try v(.hsl) ?? ColorAdjustments()
         lookID = try v(.lookID)
         lookName = try v(.lookName)
         lookStrength = try v(.lookStrength) ?? 100
+    }
+
+    var hasToneAdjustments: Bool {
+        levelsBlack != 0 || levelsGamma != 1 || levelsWhite != 1 || !curve.isEmpty
+    }
+
+    /// Levels followed by the tone curve, as a table of `count` steps (0...1). Same as RawLab.
+    func toneLUT(count: Int = 256) -> [Float] {
+        let points = ToneCurve.normalized(curve)
+        let range = max(levelsWhite - levelsBlack, 0.001)
+        return (0..<count).map { i in
+            let x = Double(i) / Double(count - 1)
+            let t = min(max((x - levelsBlack) / range, 0), 1)
+            let leveled = pow(t, 1 / max(levelsGamma, 0.01))
+            return Float(min(max(ToneCurve.evaluate(points, at: leveled), 0), 1))
+        }
+    }
+
+    /// Input brightness → output, for drawing (levels then curve).
+    func applyLevels(_ x: Double) -> Double {
+        let t = min(max((x - levelsBlack) / max(levelsWhite - levelsBlack, 0.001), 0), 1)
+        return pow(t, 1 / max(levelsGamma, 0.01))
+    }
+
+    func inverseLevels(_ u: Double) -> Double {
+        levelsBlack + (levelsWhite - levelsBlack) * pow(min(max(u, 0), 1), levelsGamma)
+    }
+}
+
+struct CurvePoint: Codable, Hashable {
+    var x: Double
+    var y: Double
+}
+
+/// Smooth curve through the points without overshoot (monotone cubic, Fritsch–Carlson). From RawLab.
+enum ToneCurve {
+    /// Adds the (0,0) and (1,1) ends and sorts by x.
+    static func normalized(_ points: [CurvePoint]) -> [CurvePoint] {
+        var p = points.sorted { $0.x < $1.x }
+        if p.first.map({ $0.x > 0.0001 }) ?? true { p.insert(CurvePoint(x: 0, y: 0), at: 0) }
+        if p.last.map({ $0.x < 0.9999 }) ?? true { p.append(CurvePoint(x: 1, y: 1)) }
+        return p
+    }
+
+    static func evaluate(_ p: [CurvePoint], at x: Double) -> Double {
+        guard p.count >= 2 else { return x }
+        if x <= p[0].x { return p[0].y }
+        if x >= p[p.count - 1].x { return p[p.count - 1].y }
+        let n = p.count
+        var d = [Double](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) { d[i] = (p[i + 1].y - p[i].y) / max(p[i + 1].x - p[i].x, 1e-6) }
+        var m = [Double](repeating: 0, count: n)
+        m[0] = d[0]
+        m[n - 1] = d[n - 2]
+        for i in 1..<(n - 1) { m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2 }
+        for i in 0..<(n - 1) where d[i] == 0 { m[i] = 0; m[i + 1] = 0 }
+        for i in 0..<(n - 1) where d[i] != 0 {
+            let a = m[i] / d[i], b = m[i + 1] / d[i]
+            let s = a * a + b * b
+            if s > 9 {
+                let t = 3 / sqrt(s)
+                m[i] = t * a * d[i]
+                m[i + 1] = t * b * d[i]
+            }
+        }
+        var k = 0
+        while k < n - 2 && x > p[k + 1].x { k += 1 }
+        let h = p[k + 1].x - p[k].x
+        let t = (x - p[k].x) / h
+        let t2 = t * t, t3 = t2 * t
+        return (2 * t3 - 3 * t2 + 1) * p[k].y + (t3 - 2 * t2 + t) * h * m[k]
+            + (-2 * t3 + 3 * t2) * p[k + 1].y + (t3 - t2) * h * m[k + 1]
     }
 }
 
@@ -92,11 +175,22 @@ enum ColorEngine {
         if s.shadows != 0, s.shadowRange > 0 {
             img = ShadowTone.apply(img, amount: s.shadows, range: s.shadowRange)
         }
+        if s.hasToneAdjustments {
+            let lut = s.toneLUT().flatMap { [$0, $0, $0] }
+            img = img.applyingFilter("CIColorCurves", parameters: [
+                "inputCurvesData": lut.withUnsafeBufferPointer { Data(buffer: $0) },
+                "inputCurvesDomain": CIVector(x: 0, y: 1),
+                "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!,
+            ])
+        }
         if !s.hsl.isZero {
             img = ColorCube.apply(img, s.hsl)
         }
         if s.vibrance != 0 {
             img = img.applyingFilter("CIVibrance", parameters: ["inputAmount": s.vibrance])
+        }
+        if s.saturation != 0 {
+            img = img.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + s.saturation])
         }
         if let id = s.lookID {
             img = LookLibrary.apply(img, id: id, strength: s.lookStrength)

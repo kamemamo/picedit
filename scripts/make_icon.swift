@@ -32,7 +32,7 @@ c.restoreGState()
 c.saveGState()
 c.addPath(squircle); c.clip()
 // graphite
-linear([col(0x46474D), col(0x26272B), col(0x111215)], [0, 0.5, 1], from: CGPoint(x: 512, y: 924), to: CGPoint(x: 512, y: 100))
+linear([col(0x3A3B41), col(0x1A1B1F), col(0x08090B)], [0, 0.5, 1], from: CGPoint(x: 512, y: 924), to: CGPoint(x: 512, y: 100))
 radial([col(0xFFFFFF, 0.07), col(0xFFFFFF, 0)], nil, at: CGPoint(x: 512, y: 760), r: 520)
 
 // ── squircle rim light ──────────────────────────────────────────────
@@ -67,11 +67,11 @@ c.saveGState()
 c.addRect(pic); c.clip()
 let horizon = pic.minY + pic.height * 0.36
 // sky
-linear([col(0x203A7A), col(0x4D6FC4), col(0xC77FA0), col(0xFFB36B), col(0xFFD79A)], [0, 0.35, 0.68, 0.9, 1],
+linear([col(0x0F3FC8), col(0x3D7BFF), col(0xFF6F61), col(0xFFA53D), col(0xFFE08A)], [0, 0.38, 0.7, 0.9, 1],
        from: CGPoint(x: 0, y: pic.maxY), to: CGPoint(x: 0, y: horizon))
 // sun + glow
 let sun = CGPoint(x: pic.minX + pic.width * 0.76, y: horizon + 165)
-radial([col(0xFFF6DC, 1), col(0xFFC46B, 0.65), col(0xFF9A5A, 0)], [0, 0.22, 1], at: sun, r: 300)
+radial([col(0xFFFBEA, 1), col(0xFFC24A, 0.8), col(0xFF8A3D, 0)], [0, 0.22, 1], at: sun, r: 300)
 c.saveGState()
 c.setShadow(offset: .zero, blur: 30, color: col(0xFFF1C8, 1))
 c.setFillColor(col(0xFFFBEE)); c.fillEllipse(in: CGRect(x: sun.x - 34, y: sun.y - 34, width: 68, height: 68))
@@ -85,7 +85,7 @@ for (x, y, w, a) in [(pic.minX + 130, horizon + 250, 170.0, 0.55), (pic.minX + 2
     c.restoreGState()
 }
 // far mountains
-c.setFillColor(col(0x7C6C9E, 0.9))
+c.setFillColor(col(0x7B5FC4, 1))
 c.move(to: CGPoint(x: pic.minX, y: horizon))
 let far: [(CGFloat, CGFloat)] = [(0, 40), (0.22, 58), (0.38, 92), (0.5, 120), (0.58, 140), (0.66, 108), (0.8, 66), (1, 44)]
 for (fx, h) in far { c.addLine(to: CGPoint(x: pic.minX + pic.width * fx, y: horizon + h)) }
@@ -98,17 +98,17 @@ for (fx, h) in near { nearPath.addLine(to: CGPoint(x: pic.minX + pic.width * fx,
 nearPath.addLine(to: CGPoint(x: pic.maxX, y: horizon)); nearPath.closeSubpath()
 c.saveGState()
 c.addPath(nearPath); c.clip()
-linear([col(0x5B3F63), col(0x2A2440)], nil, from: CGPoint(x: 0, y: horizon + 150), to: CGPoint(x: 0, y: horizon))
-linear([col(0xFF9A5A, 0.35), col(0xFF9A5A, 0)], nil, from: CGPoint(x: pic.maxX, y: horizon + 120), to: CGPoint(x: pic.minX + pic.width * 0.5, y: horizon))
+linear([col(0x3B1F55), col(0x120A20)], nil, from: CGPoint(x: 0, y: horizon + 150), to: CGPoint(x: 0, y: horizon))
+linear([col(0xFF8A3D, 0.45), col(0xFF8A3D, 0)], nil, from: CGPoint(x: pic.maxX, y: horizon + 120), to: CGPoint(x: pic.minX + pic.width * 0.5, y: horizon))
 c.restoreGState()
 // lake reflecting the sky
 c.saveGState()
 c.addRect(CGRect(x: pic.minX, y: pic.minY, width: pic.width, height: horizon - pic.minY)); c.clip()
-linear([col(0xE7A07A), col(0x8A6A9A), col(0x23305C)], [0, 0.35, 1], from: CGPoint(x: 0, y: horizon), to: CGPoint(x: 0, y: pic.minY))
+linear([col(0xFFA36B), col(0xB55FA8), col(0x14246E)], [0, 0.35, 1], from: CGPoint(x: 0, y: horizon), to: CGPoint(x: 0, y: pic.minY))
 // mountain reflection
 c.saveGState()
 c.translateBy(x: 0, y: 2 * horizon); c.scaleBy(x: 1, y: -1)
-c.addPath(nearPath); c.setFillColor(col(0x2A2440, 0.55)); c.fillPath()
+c.addPath(nearPath); c.setFillColor(col(0x120A20, 0.7)); c.fillPath()
 c.restoreGState()
 c.restoreGState()
 // vignette
@@ -149,7 +149,7 @@ func metalBracket(_ t: CGAffineTransform) {
     c.saveGState()
     c.addPath(shape); c.clip()
     // polished aluminium
-    linear([col(0xF4F5F7), col(0xB9BDC4), col(0x8E939B), col(0xE6E8EC), col(0x9CA1A9), col(0x6F747C)], [0, 0.18, 0.38, 0.55, 0.78, 1],
+    linear([col(0xFFFFFF), col(0xC9CDD4), col(0x7A7F88), col(0xF5F6F8), col(0x8C919A), col(0x4E535B)], [0, 0.18, 0.38, 0.55, 0.78, 1],
            from: CGPoint(x: box.minX, y: box.maxY), to: CGPoint(x: box.maxX, y: box.minY))
     // brushed grain along each arm
     c.setLineWidth(1)
@@ -160,17 +160,17 @@ func metalBracket(_ t: CGAffineTransform) {
         c.move(to: P(178 + k, 516)); c.addLine(to: P(178 + k, 754)); c.strokePath()
     }
     // ruler ticks along the inner edges
-    c.setStrokeColor(col(0x1B1D21, 0.8)); c.setLineCap(.butt)
+    c.setStrokeColor(col(0x0E0F12, 0.95)); c.setLineCap(.butt)
     var j = 0
     for x in stride(from: CGFloat(292), through: 496, by: 13) {
         let len: CGFloat = j % 5 == 0 ? 34 : 17
-        c.setLineWidth(j % 5 == 0 ? 3.5 : 2.5)
+        c.setLineWidth(j % 5 == 0 ? 4.5 : 3)
         c.move(to: P(x, 754)); c.addLine(to: P(x, 754 + len)); c.strokePath(); j += 1
     }
     j = 0
     for y in stride(from: CGFloat(732), through: 528, by: -13) {
         let len: CGFloat = j % 5 == 0 ? 34 : 17
-        c.setLineWidth(j % 5 == 0 ? 3.5 : 2.5)
+        c.setLineWidth(j % 5 == 0 ? 4.5 : 3)
         c.move(to: P(270, y)); c.addLine(to: P(270 - len, y)); c.strokePath(); j += 1
     }
     // bevel: light from the top-left, shade to the bottom-right
@@ -182,11 +182,11 @@ func metalBracket(_ t: CGAffineTransform) {
     // glowing orange cutting edge
     let edge = CGMutablePath(); edge.addLines(between: [P(508, 754), P(270, 754), P(270, 516)])
     c.saveGState()
-    c.setShadow(offset: .zero, blur: 16, color: col(0xFF7A1A, 0.9))
-    c.addPath(edge); c.setLineWidth(7); c.setLineCap(.round); c.setLineJoin(.miter)
-    c.setStrokeColor(col(0xFF8A2A)); c.strokePath()
+    c.setShadow(offset: .zero, blur: 22, color: col(0xFF6A00, 1))
+    c.addPath(edge); c.setLineWidth(10); c.setLineCap(.round); c.setLineJoin(.miter)
+    c.setStrokeColor(col(0xFF7A10)); c.strokePath()
     c.restoreGState()
-    c.addPath(edge); c.setLineWidth(2.5); c.setStrokeColor(col(0xFFD6A8)); c.strokePath()
+    c.addPath(edge); c.setLineWidth(3); c.setStrokeColor(col(0xFFE2B8)); c.strokePath()
 
     // screw
     let sc = P(224, 800), r: CGFloat = 21

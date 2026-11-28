@@ -212,6 +212,44 @@ final class Renderer {
 
     // MARK: filters
 
+    private var histCache: (key: String, before: [Float], after: [Float])?
+
+    /// Brightness histograms (256 bins, 0...1) of a small copy of the layer: before levels/curve, and after
+    /// every color setting. Drawn behind the tone curve, as in RawLab.
+    func toneHistograms(_ l: Layer) -> (before: [Float], after: [Float]) {
+        let src = small(source(l), id: -1_000_000 - l.id)
+        let key = "\(ObjectIdentifier(src).hashValue)|\(l.grade)"
+        if let c = histCache, c.key == key { return (c.before, c.after) }
+        var noTone = l.grade
+        noTone.levelsBlack = 0; noTone.levelsGamma = 1; noTone.levelsWhite = 1; noTone.curve = []
+        let input = CIImage(cgImage: src)
+        func hist(_ s: ColorSettings) -> [Float] {
+            let out = ColorEngine.apply(s, to: input).cropped(to: input.extent)
+            guard let cg = ciLinear.createCGImage(out, from: input.extent, format: .RGBA8, colorSpace: cs) else { return [] }
+            let ctx = context(cg.width, cg.height)
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+            guard let p = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
+            var bins = [Float](repeating: 0, count: 256)
+            for y in 0..<ctx.height {
+                let row = p + y * ctx.bytesPerRow
+                for x in 0..<ctx.width {
+                    let o = x * 4
+                    let a = Float(row[o + 3])
+                    guard a > 0 else { continue }
+                    // un-premultiply, then Rec. 709 luma of the display values
+                    let lum = (0.2126 * Float(row[o]) + 0.7152 * Float(row[o + 1]) + 0.0722 * Float(row[o + 2])) * 255 / a
+                    bins[min(255, max(0, Int(lum.rounded())))] += 1
+                }
+            }
+            // scale to the tallest bin, ignoring the clipped ends so they do not flatten the rest
+            let peak = max(bins[1..<255].max() ?? 1, 1)
+            return bins.map { min($0 / peak, 1) }
+        }
+        let before = hist(noTone), after = hist(l.grade)
+        histCache = (key, before, after)
+        return (before, after)
+    }
+
     /// Source with the RawLab color settings applied (before the simple filters).
     func graded(_ l: Layer) -> CGImage {
         let src = source(l)

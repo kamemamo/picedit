@@ -86,8 +86,9 @@ struct NumField: View {
 struct ButtonGrid: View {
     let items: [(String, () -> Void)]
     var disabled = false
+    var columns = 2
     var body: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
             ForEach(items.indices, id: \.self) { i in
                 Button { items[i].1() } label: { Text(items[i].0).frame(maxWidth: .infinity) }
                     .controlSize(.small)
@@ -206,7 +207,7 @@ struct LayerSections: View {
         }
         if kind == .text { TextSection() }
         TransformSection()
-        if kind == .image { GradeSection(); AdjustSection() }
+        if kind == .image { GradeSection(); ToneSection() }
     }
 }
 
@@ -315,36 +316,6 @@ struct TransformSection: View {
                 ("全体に収める", { fitLayer(cover: false) }),
                 ("全面を覆う", { fitLayer(cover: true) }),
                 ("リセット", { m.mutateActive(now: true) { $0.scale = 1; $0.rot = 0; $0.flipX = false; $0.flipY = false } }),
-            ])
-        }
-    }
-}
-
-struct AdjustSection: View {
-    @EnvironmentObject var m: EditorModel
-
-    private func preset(_ f: @escaping (inout Filters) -> Void) -> () -> Void {
-        { m.mutateActive(now: true) { var x = Filters(); f(&x); $0.filters = x } }
-    }
-
-    var body: some View {
-        PanelSection("色調補正・フィルター") {
-            SliderRow("明るさ", m.lb(\.filters.brightness), 0...200)
-            SliderRow("コントラスト", m.lb(\.filters.contrast), 0...200)
-            SliderRow("彩度", m.lb(\.filters.saturate), 0...200)
-            SliderRow("色相", m.lb(\.filters.hue), -180...180)
-            SliderRow("ぼかし", m.lb(\.filters.blur), 0...40)
-            SliderRow("モノクロ", m.lb(\.filters.grayscale), 0...100)
-            SliderRow("セピア", m.lb(\.filters.sepia), 0...100)
-            SliderRow("階調反転", m.lb(\.filters.invert), 0...100)
-            ButtonGrid(items: [
-                ("元に戻す", preset { _ in }),
-                ("モノクロ", preset { $0.grayscale = 100; $0.contrast = 110 }),
-                ("セピア", preset { $0.sepia = 80; $0.contrast = 105 }),
-                ("ビビッド", preset { $0.saturate = 150; $0.contrast = 115 }),
-                ("ソフト", preset { $0.brightness = 108; $0.contrast = 85; $0.saturate = 85 }),
-                ("クール", preset { $0.hue = -15; $0.saturate = 110; $0.brightness = 103 }),
-                ("ウォーム", preset { $0.sepia = 25; $0.saturate = 120 }),
             ])
         }
     }
@@ -497,6 +468,13 @@ struct GradeSection: View {
 
     var body: some View {
         PanelSection("カラー（RawLab）") {
+            if let f = m.active?.filters, !f.isIdentity {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Text("以前の「色調補正・フィルター」の設定がかかっています").font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+                    Button("外す") { m.mutateActive(now: true) { $0.filters = Filters() } }.controlSize(.small)
+                }
+            }
             Row("ルック") {
                 Picker("", selection: lookBinding) {
                     Text("なし").tag(String?.none)
@@ -534,6 +512,7 @@ struct GradeSection: View {
             SliderRow("ハイライト", m.lb(\.grade.highlights).scaled(100), 0...100)
             SliderRow("シャドウ", m.lb(\.grade.shadows).scaled(100), -100...100)
             SliderRow("自然な彩度", m.lb(\.grade.vibrance).scaled(100), -100...100)
+            SliderRow("彩度", m.lb(\.grade.saturation).scaled(100), -100...100)
 
             Text("色ごとの調整：\(range.title)").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 4)
             HStack(spacing: 7) {
@@ -560,5 +539,215 @@ struct GradeSection: View {
             ])
         }
         .onAppear { m.refreshLooks() }
+    }
+}
+
+// MARK: levels + tone curve (ported from RawLab's ToneEditors)
+
+struct ToneSection: View {
+    @EnvironmentObject var m: EditorModel
+    @State private var dragIndex: Int?
+    private let graphHeight: CGFloat = 180
+
+    private var g: ColorSettings { m.active?.grade ?? ColorSettings() }
+    private var points: [CurvePoint] { ToneCurve.normalized(g.curve) }
+
+    private func setCurve(_ pts: [CurvePoint]) {
+        // store only the inner points plus moved ends, like RawLab
+        let straightEnds = pts.first.map { $0.x == 0 && $0.y == 0 } == true && pts.last.map { $0.x == 1 && $0.y == 1 } == true
+        let stored = (straightEnds && pts.count == 2) ? [] : pts
+        m.mutateActive { $0.grade.curve = stored }
+    }
+
+    var body: some View {
+        PanelSection("レベル補正・トーンカーブ") {
+            GeometryReader { geo in
+                let w = geo.size.width
+                VStack(spacing: 2) {
+                    graph(width: w)
+                    LevelsTrack(width: w)
+                }
+            }
+            .frame(height: graphHeight + 26)
+
+            ButtonGrid(items: [
+                ("直線", { setCurve([]) }),
+                ("弱い S 字", { setCurve([CurvePoint(x: 0.25, y: 0.21), CurvePoint(x: 0.75, y: 0.79)]) }),
+                ("強い S 字", { setCurve([CurvePoint(x: 0.25, y: 0.16), CurvePoint(x: 0.75, y: 0.84)]) }),
+                ("明るく", { setCurve([CurvePoint(x: 0.5, y: 0.6)]) }),
+                ("暗く", { setCurve([CurvePoint(x: 0.5, y: 0.4)]) }),
+                ("黒を締める", { setCurve([CurvePoint(x: 0.08, y: 0.02)]) }),
+            ], columns: 3)
+            Button("レベル補正とカーブをリセット") {
+                m.mutateActive(now: true) { $0.grade.levelsBlack = 0; $0.grade.levelsGamma = 1; $0.grade.levelsWhite = 1; $0.grade.curve = [] }
+            }
+            .controlSize(.small)
+            if let i = dragIndex, i < points.count {
+                Text("元の明るさ \(Int(g.inverseLevels(points[i].x) * 255)) → 仕上がり \(Int(points[i].y * 255))")
+                    .font(.system(size: 11).monospacedDigit())
+            }
+            Text("グラフ：何もない所をクリックで点を追加、点をダブルクリックで削除。下の三角：レベル補正（左から 黒・中間・白）。灰色の山は補正前、水色の線は補正後のヒストグラム。")
+                .font(.system(size: 10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func graph(width w: CGFloat) -> some View {
+        let side = CGSize(width: w, height: graphHeight)
+        let hist = m.active.map { m.R.toneHistograms($0) }
+        let s = g
+        return Canvas { ctx, size in
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.1)))
+            func area(_ values: [Float]) -> Path {
+                Path { p in
+                    p.move(to: CGPoint(x: 0, y: size.height))
+                    for (i, v) in values.enumerated() {
+                        p.addLine(to: CGPoint(x: size.width * CGFloat(i) / 255, y: size.height * (1 - CGFloat(v))))
+                    }
+                    p.addLine(to: CGPoint(x: size.width, y: size.height)); p.closeSubpath()
+                }
+            }
+            if let h = hist {
+                ctx.fill(area(h.before), with: .color(.white.opacity(0.22)))
+                var line = Path()
+                for (i, v) in h.after.enumerated() {
+                    let pt = CGPoint(x: size.width * CGFloat(i) / 255, y: size.height * (1 - CGFloat(v)))
+                    if i == 0 { line.move(to: pt) } else { line.addLine(to: pt) }
+                }
+                ctx.stroke(line, with: .color(Color(red: 0.35, green: 0.8, blue: 1).opacity(0.85)), lineWidth: 1.2)
+            }
+            // ranges that levels turn pure black / white
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: size.width * s.levelsBlack, height: size.height)), with: .color(.black.opacity(0.45)))
+            ctx.fill(Path(CGRect(x: size.width * s.levelsWhite, y: 0, width: size.width * (1 - s.levelsWhite), height: size.height)),
+                     with: .color(.black.opacity(0.45)))
+            for i in 1..<4 {
+                let v = CGFloat(i) / 4
+                var grid = Path()
+                grid.move(to: CGPoint(x: size.width * v, y: 0)); grid.addLine(to: CGPoint(x: size.width * v, y: size.height))
+                grid.move(to: CGPoint(x: 0, y: size.height * v)); grid.addLine(to: CGPoint(x: size.width, y: size.height * v))
+                ctx.stroke(grid, with: .color(.white.opacity(0.08)), lineWidth: 1)
+            }
+            var diagonal = Path()
+            diagonal.move(to: CGPoint(x: 0, y: size.height)); diagonal.addLine(to: CGPoint(x: size.width, y: 0))
+            ctx.stroke(diagonal, with: .color(.white.opacity(0.15)), lineWidth: 1)
+            // final response (levels → curve)
+            let pts = ToneCurve.normalized(s.curve)
+            var curve = Path()
+            for i in 0...256 {
+                let x = Double(i) / 256
+                let y = min(max(ToneCurve.evaluate(pts, at: s.applyLevels(x)), 0), 1)
+                let pt = CGPoint(x: size.width * x, y: size.height * (1 - y))
+                if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
+            }
+            ctx.stroke(curve, with: .color(.white), lineWidth: 1.5)
+            for (i, p) in pts.enumerated() {
+                let c = CGPoint(x: size.width * s.inverseLevels(p.x), y: size.height * (1 - p.y))
+                let r: CGFloat = i == dragIndex ? 5 : 4
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)),
+                         with: .color(i == dragIndex ? Color.accentColor : .white))
+            }
+        }
+        .frame(width: side.width, height: side.height)
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+        .contentShape(Rectangle())
+        .gesture(drag(side: side))
+        .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { removePoint(near: $0.location, side: side) })
+    }
+
+    private func drag(side: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { v in
+                let s = g
+                var pts = points
+                let xIn = min(max(v.location.x / side.width, 0), 1)   // input brightness
+                let x = s.applyLevels(xIn)                              // position on the curve
+                let y = min(max(1 - v.location.y / side.height, 0), 1)
+                if dragIndex == nil {
+                    let start = v.startLocation
+                    if let near = pts.indices.min(by: { distance(pts[$0], start, side) < distance(pts[$1], start, side) }),
+                       distance(pts[near], start, side) < 10 {
+                        dragIndex = near
+                    } else {
+                        guard xIn > s.levelsBlack + 0.005, xIn < s.levelsWhite - 0.005 else { return }
+                        pts.append(CurvePoint(x: x, y: y))
+                        pts.sort { $0.x < $1.x }
+                        dragIndex = pts.firstIndex { $0.x == x && $0.y == y }
+                    }
+                }
+                guard let i = dragIndex, i < pts.count else { return }
+                // ends move only vertically; inner points stay between their neighbours
+                if i == 0 || i == pts.count - 1 {
+                    pts[i].y = y
+                } else {
+                    pts[i].x = min(max(x, pts[i - 1].x + 0.01), pts[i + 1].x - 0.01)
+                    pts[i].y = y
+                }
+                setCurve(pts)
+            }
+            .onEnded { _ in dragIndex = nil; m.commit() }
+    }
+
+    private func removePoint(near location: CGPoint, side: CGSize) {
+        var pts = points
+        guard let i = pts.indices.dropFirst().dropLast().min(by: {
+            distance(pts[$0], location, side) < distance(pts[$1], location, side)
+        }), distance(pts[i], location, side) < 12 else { return }
+        pts.remove(at: i)
+        setCurve(pts)
+        m.commit()
+    }
+
+    private func distance(_ p: CurvePoint, _ loc: CGPoint, _ side: CGSize) -> CGFloat {
+        hypot(g.inverseLevels(p.x) * side.width - loc.x, (1 - p.y) * side.height - loc.y)
+    }
+}
+
+/// Black / mid / white triangles under the curve graph (RawLab's LevelsTrack).
+struct LevelsTrack: View {
+    @EnvironmentObject var m: EditorModel
+    let width: CGFloat
+
+    var body: some View {
+        let w = width
+        let s = m.active?.grade ?? ColorSettings()
+        let grayX = s.levelsBlack + (s.levelsWhite - s.levelsBlack) * pow(0.5, s.levelsGamma)
+        ZStack(alignment: .topLeading) {
+            LinearGradient(colors: [.black, .white], startPoint: .leading, endPoint: .trailing).frame(width: w, height: 5)
+            handle(x: s.levelsBlack * w, fill: .black) { x in
+                m.mutateActive { $0.grade.levelsBlack = min(max(x / w, 0), $0.grade.levelsWhite - 0.02) }
+            }
+            handle(x: grayX * w, fill: Color(white: 0.5)) { x in
+                m.mutateActive { l in
+                    let b = l.grade.levelsBlack, wh = l.grade.levelsWhite
+                    let t = min(max((x / w - b) / max(wh - b, 0.001), 0.02), 0.98)
+                    l.grade.levelsGamma = log(t) / log(0.5)
+                }
+            }
+            handle(x: s.levelsWhite * w, fill: .white) { x in
+                m.mutateActive { $0.grade.levelsWhite = max(min(x / w, 1), $0.grade.levelsBlack + 0.02) }
+            }
+        }
+        .frame(width: w, height: 22)
+        .coordinateSpace(name: "levels")
+    }
+
+    private func handle(x: CGFloat, fill: Color, onDrag: @escaping (CGFloat) -> Void) -> some View {
+        LevelsTriangle()
+            .fill(fill)
+            .overlay(LevelsTriangle().stroke(Color.white.opacity(0.8), lineWidth: 1))
+            .frame(width: 14, height: 12)
+            .contentShape(Rectangle().inset(by: -6))
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("levels")).onChanged { onDrag($0.location.x) })
+            .position(x: x, y: 13)
+    }
+}
+
+private struct LevelsTriangle: Shape {
+    func path(in r: CGRect) -> Path {
+        Path { p in
+            p.move(to: CGPoint(x: r.midX, y: r.minY))
+            p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+            p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+            p.closeSubpath()
+        }
     }
 }
