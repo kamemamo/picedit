@@ -90,6 +90,7 @@ final class Renderer {
 
     func renderText(_ l: Layer) -> CGImage {
         let font = makeFont(l)
+        if l.vertical { return renderVerticalText(l, font) }
         let fgKey = NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .kern: l.letter, fgKey: true]
         let strs = l.text.components(separatedBy: "\n")
@@ -132,6 +133,54 @@ final class Renderer {
                 CTLineDraw(line, ctx)
             }
         }
+        if l.shadow {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: l.size * 0.06, height: -l.size * 0.06), blur: l.size * 0.15,
+                          color: CGColor(gray: 0, alpha: 0.65))
+            drawAll(l.strokeW > 0 ? .fillStroke : .fill)
+            ctx.restoreGState()
+        }
+        if l.strokeW > 0 { drawAll(.stroke) }
+        drawAll(.fill)
+        return ctx.makeImage()!
+    }
+
+    /// 縦書き: CoreText's vertical frame progression (columns run right to left,
+    /// CJK punctuation and ー use their vertical forms, Latin runs sideways).
+    func renderVerticalText(_ l: Layer, _ font: CTFont) -> CGImage {
+        let fgKey = NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)
+        let para = NSMutableParagraphStyle()
+        para.alignment = l.align == .left ? .left : l.align == .right ? .right : .center   // top / bottom / middle
+        para.minimumLineHeight = l.size * l.lineHeight
+        para.maximumLineHeight = l.size * l.lineHeight
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .kern: l.letter, fgKey: true, .verticalGlyphForm: true, .paragraphStyle: para]
+        let str = NSAttributedString(string: l.text.isEmpty ? " " : l.text, attributes: attrs)
+        let fs = CTFramesetterCreateWithAttributedString(str)
+        let frameAttrs = [kCTFrameProgressionAttributeName: CTFrameProgression.rightToLeft.rawValue] as CFDictionary
+        let big = CGFloat.greatestFiniteMagnitude
+        let sug = CTFramesetterSuggestFrameSizeWithConstraints(fs, CFRange(location: 0, length: 0), frameAttrs, CGSize(width: big, height: big), nil)
+        let fw = ceil(sug.width) + 2, fh = ceil(sug.height) + 2
+        let bgPad = l.bgOn ? CGFloat(l.size) * 0.35 : 0
+        // glyphs poke slightly outside the suggested frame, so pad a little more than horizontal text
+        let pad = ceil(CGFloat(l.strokeW) + (l.shadow ? CGFloat(l.size) * 0.25 + 4 : 0) + bgPad + CGFloat(l.size) * 0.15 + 4)
+        let W = Int(fw + pad * 2), H = Int(fh + pad * 2)
+        let ctx = context(W, H)
+        let box = CGRect(x: pad, y: pad, width: fw, height: fh)
+
+        if l.bgOn {
+            let r = box.insetBy(dx: -bgPad, dy: -bgPad)
+            let rad = min(CGFloat(l.size) * 0.2, r.width / 2 - 0.01, r.height / 2 - 0.01)
+            ctx.addPath(CGPath(roundedRect: r, cornerWidth: max(0, rad), cornerHeight: max(0, rad), transform: nil))
+            ctx.setFillColor(l.bgColor.cg)
+            ctx.fillPath()
+        }
+        let frame = CTFramesetterCreateFrame(fs, CFRange(location: 0, length: 0), CGPath(rect: box, transform: nil), frameAttrs)
+        ctx.textMatrix = .identity
+        ctx.setLineJoin(.round)
+        ctx.setFillColor(l.color.cg)
+        ctx.setStrokeColor(l.strokeColor.cg)
+        ctx.setLineWidth(CGFloat(l.strokeW) * 2)
+        func drawAll(_ mode: CGTextDrawingMode) { ctx.setTextDrawingMode(mode); CTFrameDraw(frame, ctx) }
         if l.shadow {
             ctx.saveGState()
             ctx.setShadow(offset: CGSize(width: l.size * 0.06, height: -l.size * 0.06), blur: l.size * 0.15,

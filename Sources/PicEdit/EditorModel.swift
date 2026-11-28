@@ -482,21 +482,49 @@ final class EditorModel: ObservableObject {
     }
 
     func export(type: UTType, quality: Double, scale: CGFloat, name: String) {
-        let opaque = type != .png && type != .tiff
-        guard let img = renderExport(scale: scale, opaque: opaque) else { return }
+        let lossy = type == .jpeg || type == .heic
         let p = NSSavePanel()
         p.allowedContentTypes = [type]
         p.nameFieldStringValue = name
         p.canCreateDirectories = true
+        // JPEG / HEIC: let the user pick the quality right in the save dialog
+        let box = QualityBox(quality * 100)
+        if lossy {
+            let v = NSHostingView(rootView: QualityAccessory(box: box))
+            v.frame.size = v.fittingSize
+            p.accessoryView = v
+        }
         guard p.runModal() == .OK, let url = p.url else { return }
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+        let opaque = type != .png && type != .tiff
+        guard let img = renderExport(scale: scale, opaque: opaque),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
             showToast("書き出しに失敗しました"); return
         }
-        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: box.value / 100] as CFDictionary)
         if CGImageDestinationFinalize(dest) { showToast("書き出しました") } else { showToast("書き出しに失敗しました") }
     }
 
     var suggestedName: String {
         (layers.first { $0.kind == .image }?.name ?? "image") + "_edit"
+    }
+}
+
+/// Quality chosen in the save dialog (10–100).
+final class QualityBox: ObservableObject {
+    @Published var value: Double
+    init(_ v: Double) { value = v }
+}
+
+struct QualityAccessory: View {
+    @ObservedObject var box: QualityBox
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("画質")
+            Slider(value: $box.value, in: 10...100).frame(width: 220)
+            Text("\(Int(box.value.rounded()))").monospacedDigit().frame(width: 30, alignment: .trailing)
+            Text(box.value >= 90 ? "高画質" : box.value >= 70 ? "標準" : "軽量")
+                .foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
     }
 }

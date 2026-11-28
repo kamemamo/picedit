@@ -237,12 +237,24 @@ struct TextSection: View {
                 Toggle(isOn: m.lb(\.bold)) { Text("B").bold() }.toggleStyle(.button)
                 Toggle(isOn: m.lb(\.italic)) { Text("I").italic() }.toggleStyle(.button)
                 Picker("", selection: m.lb(\.align)) {
-                    Image(systemName: "text.alignleft").tag(TextAlign.left)
-                    Image(systemName: "text.aligncenter").tag(TextAlign.center)
-                    Image(systemName: "text.alignright").tag(TextAlign.right)
+                    if m.active?.vertical == true {
+                        Image(systemName: "align.vertical.top").tag(TextAlign.left).help("上揃え")
+                        Image(systemName: "align.vertical.center").tag(TextAlign.center).help("中央揃え")
+                        Image(systemName: "align.vertical.bottom").tag(TextAlign.right).help("下揃え")
+                    } else {
+                        Image(systemName: "text.alignleft").tag(TextAlign.left).help("左揃え")
+                        Image(systemName: "text.aligncenter").tag(TextAlign.center).help("中央揃え")
+                        Image(systemName: "text.alignright").tag(TextAlign.right).help("右揃え")
+                    }
                 }.pickerStyle(.segmented).labelsHidden()
             }
-            SliderRow("行間", m.lb(\.lineHeight), 0.7...3, step: 0.05)
+            Row("方向") {
+                Picker("", selection: m.lb(\.vertical)) {
+                    Text("横書き").tag(false)
+                    Text("縦書き").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+            }
+            SliderRow(m.active?.vertical == true ? "列の間隔" : "行間", m.lb(\.lineHeight), 0.7...3, step: 0.05)
             SliderRow("字間", m.lb(\.letter), -20...100)
             Row("フチ色") { ColorPicker("", selection: m.lb(\.strokeColor).color, supportsOpacity: false).labelsHidden(); Spacer() }
             SliderRow("フチ太さ", m.lb(\.strokeW), 0...60)

@@ -85,6 +85,7 @@ struct Layer: Identifiable {
     var color = RGBA.white
     var bold = true, italic = false
     var align = TextAlign.center
+    var vertical = false
     var lineHeight = 1.25, letter = 0.0
     var strokeColor = RGBA.black
     var strokeW = 3.0
@@ -96,7 +97,7 @@ struct Layer: Identifiable {
     static let placeholder = Layer(id: -1, kind: .image, name: "")
 
     var textKey: String {
-        "\(text)\u{1}\(fontFamily)|\(size)|\(color)|\(bold)|\(italic)|\(align)|\(lineHeight)|\(letter)|\(strokeColor)|\(strokeW)|\(shadow)|\(bgOn)|\(bgColor)"
+        "\(text)\u{1}\(fontFamily)|\(size)|\(color)|\(bold)|\(italic)|\(align)|\(vertical)|\(lineHeight)|\(letter)|\(strokeColor)|\(strokeW)|\(shadow)|\(bgOn)|\(bgColor)"
     }
     var kindLabel: String { switch kind { case .image: "画像"; case .text: "文字" } }
 }

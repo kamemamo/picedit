@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 @main
 struct PicEditApp: App {
@@ -11,6 +12,7 @@ struct PicEditApp: App {
             ContentView().environmentObject(model)
         }
         .defaultSize(width: 1280, height: 820)
+        .windowToolbarStyle(.unified(showsTitle: false)) // the title is drawn in the toolbar, next to the export buttons
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("新規キャンバス…") { model.showNew = true }.keyboardShortcut("n")
@@ -107,21 +109,22 @@ struct ContentView: View {
         .frame(minWidth: 900, minHeight: 600)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
+                Text("PicEdit").font(.system(size: 13, weight: .bold)).padding(.horizontal, 6)
                 Button { m.showNew = true } label: { Label("新規", systemImage: "doc.badge.plus") }.help("新規キャンバス (⌘N)")
                 Button { m.openPanel() } label: { Label("画像を追加", systemImage: "photo.badge.plus") }.help("画像を開く / 追加 (⌘O)")
-            }
-            ToolbarItemGroup {
                 Button { m.undo() } label: { Label("元に戻す", systemImage: "arrow.uturn.backward") }.disabled(!m.canUndo).help("元に戻す (⌘Z)")
                 Button { m.redo() } label: { Label("やり直し", systemImage: "arrow.uturn.forward") }.disabled(!m.canRedo).help("やり直し (⇧⌘Z)")
-                Divider()
+                QuickExportButtons()
+            }
+            ToolbarItemGroup {
                 Button { m.zoomBy(0.8) } label: { Label("縮小", systemImage: "minus.magnifyingglass") }.help("縮小 (⌘-)")
                 Button { m.setZoom(1) } label: { Text("\(Int((m.zoom * 100).rounded()))%").monospacedDigit().frame(minWidth: 44) }.help("100%表示 (⌘1)")
                 Button { m.zoomBy(1.25) } label: { Label("拡大", systemImage: "plus.magnifyingglass") }.help("拡大 (⌘+)")
                 Button { m.fit() } label: { Label("全体", systemImage: "arrow.up.left.and.down.right.magnifyingglass") }.help("全体を表示 (⌘0)")
             }
             ToolbarItem(placement: .primaryAction) {
-                Button { m.showExport = true } label: { Label("書き出し", systemImage: "square.and.arrow.up") }
-                    .disabled(!m.hasDoc).help("書き出し (⌘E)")
+                Button { m.showExport = true } label: { Label("詳細書き出し", systemImage: "square.and.arrow.up") }
+                    .disabled(!m.hasDoc).help("画質・倍率を選んで書き出し (⌘E)")
             }
         }
         .navigationTitle("PicEdit")
@@ -172,5 +175,21 @@ struct EmptyState: View {
             Text("画像をドラッグ＆ドロップ、または ⌘V で貼り付けもできます").font(.system(size: 11)).foregroundStyle(.secondary)
         }
         .padding(30)
+    }
+}
+
+/// One-click export buttons shown next to the app name.
+struct QuickExportButtons: View {
+    @EnvironmentObject var m: EditorModel
+    private let formats: [(String, UTType)] = [("JPEG", .jpeg), ("PNG", .png), ("TIFF", .tiff), ("HEIC", .heic)]
+
+    var body: some View {
+        ControlGroup {
+            ForEach(formats, id: \.0) { name, type in
+                Button(name) { m.export(type: type, quality: 0.92, scale: 1, name: m.suggestedName) }
+                    .help("\(name) で書き出し（等倍）")
+            }
+        }
+        .disabled(!m.hasDoc)
     }
 }
