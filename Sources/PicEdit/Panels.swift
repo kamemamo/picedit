@@ -367,6 +367,12 @@ struct LayersPanel: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
 
+            // opacity of the selected layer, always at hand whatever tool is chosen
+            if m.active != nil {
+                SliderRow("不透明度", m.lb(\.opacity).scaled(100), 0...100)
+                    .padding(.horizontal, 12).padding(.bottom, 6)
+            }
+
             if m.hasDoc && m.layers.isEmpty {
                 Text("レイヤーはまだありません。画像を追加するか、文字ツールで作成できます。")
                     .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 12)
@@ -403,6 +409,8 @@ struct LayersPanel: View {
 struct LayerRow: View {
     @EnvironmentObject var m: EditorModel
     let layer: Layer
+    /// Opacity when a horizontal drag on the thumbnail began.
+    @State private var dragStart: Double?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -415,18 +423,51 @@ struct LayerRow: View {
             .help("表示 / 非表示")
             Image(decorative: m.R.thumb(layer, docW: m.docW, docH: m.docH), scale: 2)
                 .resizable().aspectRatio(contentMode: .fit)
+                .opacity(layer.opacity)   // a faint layer looks faint over the checkerboard
                 .background(CheckerBackground())
                 .overlay(Rectangle().stroke(Color.white.opacity(0.18), lineWidth: 0.5))
                 .frame(width: 44, height: 32)
                 .opacity(layer.visible ? 1 : 0.45)
+                .overlay {
+                    if dragStart != nil {
+                        Text("\(Int((layer.opacity * 100).rounded()))%")
+                            .font(.system(size: 11, weight: .bold)).monospacedDigit().foregroundStyle(.white)
+                            .padding(.horizontal, 3).padding(.vertical, 1)
+                            .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3))
+                    }
+                }
+                .contentShape(Rectangle())
+                .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                // drag left / right on the thumbnail to change the layer's opacity (150 pt = 100 %)
+                .gesture(DragGesture(minimumDistance: 2)
+                    .onChanged { g in
+                        if dragStart == nil { dragStart = layer.opacity; m.setActive(layer.id) }
+                        let v = clampv((dragStart ?? 1) + Double(g.translation.width) / 150, 0, 1)
+                        m.mutate(layer.id) { $0.opacity = (v * 100).rounded() / 100 }
+                        m.scheduleCommit()
+                    }
+                    .onEnded { _ in dragStart = nil })
+                .help("左右にドラッグで不透明度を変更")
             VStack(alignment: .leading, spacing: 1) {
                 Text(layer.name).lineLimit(1).truncationMode(.tail)
-                Text(layer.kindLabel).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Text(layer.opacity < 1 ? "\(layer.kindLabel)・不透明度 \(Int((layer.opacity * 100).rounded()))%" : layer.kindLabel)
+                    .font(.system(size: 10.5)).foregroundStyle(.secondary)
             }
             .opacity(layer.visible ? 1 : 0.45)
             Spacer(minLength: 0)
         }
         .padding(.vertical, 2)
+        // band behind the row: lighter up to the layer's opacity, darker after it
+        .background(alignment: .leading) {
+            GeometryReader { g in
+                HStack(spacing: 0) {
+                    Rectangle().fill(Color.white.opacity(0.10)).frame(width: g.size.width * layer.opacity)
+                    Rectangle().fill(Color.black.opacity(0.18))
+                }
+            }
+            .padding(.horizontal, -10).padding(.vertical, -3)
+            .allowsHitTesting(false)
+        }
     }
 }
 

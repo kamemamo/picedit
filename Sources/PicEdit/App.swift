@@ -134,7 +134,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 PropsPanel()
                 Divider()
-                LayersPanel().frame(height: 270)
+                LayersPanel().frame(height: 300)
             }
             .frame(width: 300)
             .background(Color(nsColor: .windowBackgroundColor))
