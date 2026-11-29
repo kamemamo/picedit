@@ -18,6 +18,11 @@ final class EditorModel: ObservableObject {
     // editor
     @Published var tool: Tool = .move { didSet { if tool != .crop, crop != nil { crop = nil } } }
     @Published var crop: CGRect?
+    /// Area chosen with the selection tool (document pixels).
+    @Published var selection: Selection?
+    @Published var selectShape: SelectShape = .rect {
+        didSet { if selection != nil { selection?.ellipse = selectShape == .ellipse } }
+    }
     @Published var cropAspect = "0"
     @Published var zoom: CGFloat = 1
     @Published var offset: CGPoint = .zero
@@ -52,7 +57,7 @@ final class EditorModel: ObservableObject {
     private var history: [Snapshot] = []
     private var hIndex = -1
     private var uid = 1
-    private var commitTask: Task<Void, Never>?
+    var commitTask: Task<Void, Never>?
 
     var activeIndex: Int? { layers.firstIndex { $0.id == activeId } }
     var active: Layer? { activeIndex.map { layers[$0] } }
@@ -99,7 +104,7 @@ final class EditorModel: ObservableObject {
     private func restore(_ s: Snapshot) {
         let sizeChanged = s.w != docW || s.h != docH
         docW = s.w; docH = s.h; bg = s.bg; layers = s.layers; activeId = s.activeId; crop = nil
-        if sizeChanged { fit() }
+        if sizeChanged { selection = nil; fit() }
         updateUndo()
     }
 
@@ -179,7 +184,7 @@ final class EditorModel: ObservableObject {
 
     func newDoc(w: Int, h: Int, bg: RGBA?) {
         docW = max(1, w); docH = max(1, h); self.bg = bg
-        layers = []; activeId = nil; crop = nil; tool = .move
+        layers = []; activeId = nil; crop = nil; selection = nil; tool = .move
         history = []; hIndex = -1
         hasDoc = true
         fileURL = nil; untitledName = nil
@@ -265,7 +270,7 @@ final class EditorModel: ObservableObject {
             l.rot = normDeg(l.rot + 90 * Double(dir))
             return l
         }
-        (docW, docH) = (docH, docW); crop = nil; fit(); commit()
+        (docW, docH) = (docH, docW); crop = nil; selection = nil; fit(); commit()
     }
 
     func flipDoc(horizontal: Bool) {
@@ -286,7 +291,7 @@ final class EditorModel: ObservableObject {
             if scaleContent { l.cx *= sx; l.cy *= sy; l.scale *= (sx * sy).squareRoot() } else { l.cx += dx; l.cy += dy }
             return l
         }
-        docW = W; docH = H; crop = nil; fit(); commit()
+        docW = W; docH = H; crop = nil; selection = nil; fit(); commit()
     }
 
     // MARK: geometry
@@ -394,7 +399,7 @@ final class EditorModel: ObservableObject {
     func cropCanvas() {
         guard let r = cropInt else { return }
         layers = layers.map { var l = $0; l.cx -= r.minX; l.cy -= r.minY; return l }
-        docW = Int(r.width); docH = Int(r.height); crop = nil
+        docW = Int(r.width); docH = Int(r.height); crop = nil; selection = nil
         offset.x += r.minX * zoom; offset.y += r.minY * zoom   // what remains stays where it was on screen
         commit(); showToast("キャンバスをトリミングしました")
     }
@@ -407,7 +412,10 @@ final class EditorModel: ObservableObject {
     }
 
     /// Clears the pixels of `l` that fall inside the document rect `r`.
-    private func erase(_ l: inout Layer, _ r: CGRect) {
+    private func erase(_ l: inout Layer, _ r: CGRect) { erase(&l, path: CGPath(rect: r, transform: nil)) }
+
+    /// Clears the pixels of `l` that fall inside `path` (document coordinates).
+    func erase(_ l: inout Layer, path: CGPath) {
         rasterize(&l)
         guard let src = l.image else { return }
         let w = CGFloat(src.width), h = CGFloat(src.height)
@@ -418,7 +426,7 @@ final class EditorModel: ObservableObject {
         ctx.scaleBy(x: 1 / (l.scale * (l.flipX ? -1 : 1)), y: 1 / (l.scale * (l.flipY ? -1 : 1)))
         ctx.rotate(by: -l.rot * .pi / 180)
         ctx.translateBy(x: -l.cx, y: -l.cy)
-        ctx.fill(r)
+        ctx.addPath(path); ctx.fillPath()
         l.image = ctx.makeImage()
     }
 
@@ -430,7 +438,7 @@ final class EditorModel: ObservableObject {
               let r = R.opaqueBounds(img) else { showToast("見えている部分がありません"); return }
         guard r.width < CGFloat(docW) || r.height < CGFloat(docH) else { showToast("トリミングする透明部分はありません"); return }
         layers = layers.map { var l = $0; l.cx -= r.minX; l.cy -= r.minY; return l }
-        docW = Int(r.width); docH = Int(r.height); crop = nil
+        docW = Int(r.width); docH = Int(r.height); crop = nil; selection = nil
         offset.x += r.minX * zoom; offset.y += r.minY * zoom   // what remains stays where it was on screen
         commit(); showToast("透明部分をトリミングしました（\(docW)×\(docH)）")
     }
@@ -561,7 +569,7 @@ final class EditorModel: ObservableObject {
             docW = max(1, file.width); docH = max(1, file.height); bg = file.background
             layers = restored
             activeId = restored.contains { $0.id == file.activeId } ? file.activeId : restored.last?.id
-            crop = nil; tool = .move
+            crop = nil; selection = nil; tool = .move
             uid = (restored.map(\.id).max() ?? 0) + 1
             history = []; hIndex = -1
             hasDoc = true
@@ -636,17 +644,6 @@ final class EditorModel: ObservableObject {
         a.informativeText = text
         a.alertStyle = .warning
         a.runModal()
-    }
-
-    func pasteFromClipboard() {
-        let pb = NSPasteboard.general
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            load(urls: urls); return
-        }
-        if let img = NSImage(pasteboard: pb), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            addImage(R.normalize(cg), name: "貼り付け画像"); return
-        }
-        showToast("クリップボードに画像がありません")
     }
 
     func renderExport(scale: CGFloat, opaque: Bool) -> CGImage? {

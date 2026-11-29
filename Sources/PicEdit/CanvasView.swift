@@ -12,6 +12,7 @@ struct CanvasView: NSViewRepresentable {
 
     func updateNSView(_ v: CanvasNSView, context: Context) {
         v.needsDisplay = true
+        v.updateAnts()
         if let w = v.window {
             // proxy icon, edited dot on the close button, Window-menu title
             w.representedURL = model.fileURL
@@ -28,6 +29,8 @@ private enum DragMode {
     case rot(id: Int, a0: CGFloat, r0: Double)
     case cropNew(anchor: CGPoint)
     case cropMove(p0: CGPoint, r0: CGRect)
+    case selNew(anchor: CGPoint)
+    case selMove(p0: CGPoint, r0: CGRect)
 }
 
 private struct DragState {
@@ -136,8 +139,8 @@ final class CanvasNSView: NSView {
             ctx.restoreGState()
         }
 
-        // selection box
-        if m.tool != .crop, let a = m.active {
+        // selected layer's box
+        if m.tool != .crop && m.tool != .select, let a = m.active {
             let q = m.corners(a).map(m.toView)
             ctx.setStrokeColor(accent); ctx.setLineWidth(1.5)
             ctx.addLines(between: q); ctx.closePath(); ctx.strokePath()
@@ -173,6 +176,22 @@ final class CanvasNSView: NSView {
             ctx.strokePath()
             if let ci = m.cropInt {
                 label("\(Int(ci.width)) × \(Int(ci.height))", at: CGPoint(x: r.minX, y: r.minY > 26 ? r.minY - 24 : r.minY + 6))
+            }
+        }
+
+        // selection (marching ants)
+        if let s = m.selection {
+            var t = CGAffineTransform(translationX: m.offset.x, y: m.offset.y).scaledBy(x: z, y: z)
+            if let vp = s.path.copy(using: &t) {
+                ctx.saveGState()
+                ctx.setLineWidth(1)
+                ctx.addPath(vp); ctx.setStrokeColor(.black); ctx.strokePath()
+                ctx.addPath(vp); ctx.setStrokeColor(.white); ctx.setLineDash(phase: antsPhase, lengths: [5, 5]); ctx.strokePath()
+                ctx.restoreGState()
+            }
+            if case .selNew = drag?.mode {
+                let r = CGRect(origin: m.toView(s.rect.origin), size: CGSize(width: s.rect.width * z, height: s.rect.height * z))
+                label("\(Int(s.rect.width.rounded())) × \(Int(s.rect.height.rounded()))", at: CGPoint(x: r.minX, y: r.minY > 26 ? r.minY - 24 : r.minY + 6))
             }
         }
 
@@ -255,6 +274,13 @@ final class CanvasNSView: NSView {
                 m.crop = CGRect(origin: q, size: .zero)
                 drag = DragState(mode: .cropNew(anchor: q))
             }
+        case .select:
+            if let s = m.selection, s.path.contains(p) {
+                drag = DragState(mode: .selMove(p0: p, r0: s.rect))
+            } else {
+                m.selection = nil   // a click without dragging clears the selection
+                drag = DragState(mode: .selNew(anchor: m.clampDoc(p)))
+            }
         case .text:
             if let hit = m.topHit(p), hit.kind == .text {
                 m.setActive(hit.id)
@@ -300,6 +326,17 @@ final class CanvasNSView: NSView {
             d.moved = true
         case let .cropNew(anchor):
             m.crop = m.rectFrom(anchor, m.clampDoc(p))
+        case let .selNew(anchor):
+            let q = m.clampDoc(p)
+            var w = q.x - anchor.x, h = q.y - anchor.y
+            if shift {   // square / circle
+                let k = min(abs(w), abs(h))
+                w = w < 0 ? -k : k; h = h < 0 ? -k : k
+            }
+            let r = CGRect(x: min(anchor.x, anchor.x + w), y: min(anchor.y, anchor.y + h), width: abs(w), height: abs(h))
+            m.selection = Selection(rect: r, ellipse: m.selectShape == .ellipse)
+        case let .selMove(p0, r0):
+            m.selection?.rect.origin = CGPoint(x: r0.minX + p.x - p0.x, y: r0.minY + p.y - p0.y)
         case let .cropMove(p0, r0):
             m.crop = CGRect(x: clampv(r0.minX + p.x - p0.x, 0, CGFloat(m.docW) - r0.width),
                             y: clampv(r0.minY + p.y - p0.y, 0, CGFloat(m.docH) - r0.height),
@@ -318,6 +355,8 @@ final class CanvasNSView: NSView {
         case .pan: break
         case .cropNew, .cropMove:
             if let c = m.crop, c.width < 3 || c.height < 3 { m.crop = nil }
+        case .selNew, .selMove:
+            if let s = m.selection, s.rect.width < 2 || s.rect.height < 2 { m.selection = nil }
         default:
             if d.moved { m.commit() }
         }
@@ -364,6 +403,8 @@ final class CanvasNSView: NSView {
             if let sp, cropHandleAt(m, sp) != nil { NSCursor.crosshair.set() }
             else if let sp, let c = m.crop, c.contains(m.toDoc(sp)) { NSCursor.openHand.set() }
             else { NSCursor.crosshair.set() }
+        case .select:
+            if let sp, let s = m.selection, s.path.contains(m.toDoc(sp)) { NSCursor.openHand.set() } else { NSCursor.crosshair.set() }
         case .text:
             NSCursor.iBeam.set()
         default:
@@ -388,10 +429,11 @@ final class CanvasNSView: NSView {
             if m.tool == .crop, m.crop != nil { m.cropCanvas() }
             return
         case 53: // escape
-            if m.crop != nil { m.crop = nil } else { m.setActive(nil) }
+            if m.crop != nil { m.crop = nil } else if m.selection != nil { m.deselect() } else { m.setActive(nil) }
             return
-        case 51, 117: // delete
-            m.deleteLayer(); return
+        case 51, 117: // delete: the selected area if there is one, otherwise the layer
+            if m.selection != nil { m.eraseSelection() } else { m.deleteLayer() }
+            return
         case 123, 124, 125, 126:
             guard let i = m.activeIndex else { return }
             let s: Double = e.modifierFlags.contains(.shift) ? 10 : 1
@@ -416,7 +458,34 @@ final class CanvasNSView: NSView {
         if e.keyCode == 49 { spaceDown = false; updateCursor(mouse) } else { super.keyUp(with: e) }
     }
 
+    // Edit menu (Cut / Copy / Paste / Delete / Select All) while the canvas has focus
     @objc func paste(_ sender: Any?) { model?.pasteFromClipboard() }
+    @objc func copy(_ sender: Any?) { model?.copySelection() }
+    @objc func cut(_ sender: Any?) { model?.cutSelection() }
+    @objc override func selectAll(_ sender: Any?) { model?.selectAllCanvas() }
+    @objc func delete(_ sender: Any?) {
+        guard let m = model else { return }
+        if m.selection != nil { m.eraseSelection() } else { m.deleteLayer() }
+    }
+
+    // marching ants
+    private var antsPhase: CGFloat = 0
+    private var antsTimer: Timer?
+
+    func updateAnts() {
+        let want = model?.selection != nil
+        if want, antsTimer == nil {
+            antsTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.antsPhase = (self.antsPhase + 1).truncatingRemainder(dividingBy: 10)
+                    self.needsDisplay = true
+                }
+            }
+        } else if !want {
+            antsTimer?.invalidate(); antsTimer = nil
+        }
+    }
 
     private var closeGuard: CloseGuard?
 

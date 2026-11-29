@@ -64,6 +64,11 @@ struct EditorCommands: Commands {
             Button("元に戻す") { m?.undo() }.keyboardShortcut("z").disabled(m?.canUndo != true)
             Button("やり直し") { m?.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(m?.canRedo != true)
         }
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Button("結合してコピー") { m?.copySelection(merged: true) }.keyboardShortcut("c", modifiers: [.command, .shift]).disabled(m?.hasDoc != true)
+            Button("選択を解除") { m?.deselect() }.keyboardShortcut("d").disabled(m?.selection == nil)
+        }
         CommandMenu("レイヤー") {
             Button("レイヤーを複製") { m?.duplicateLayer() }.keyboardShortcut("j").disabled(m?.active == nil)
             Button("前面へ") { m?.moveLayer(1) }.keyboardShortcut("]").disabled(m?.active == nil)

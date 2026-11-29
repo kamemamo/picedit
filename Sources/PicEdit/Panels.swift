@@ -133,15 +133,51 @@ struct PropsPanel: View {
                     Hint("画像を開くか、新規キャンバスを作成してください。")
                 } else if m.tool == .crop {
                     CropSection()
+                } else if m.tool == .select {
+                    SelectSection()
                 } else if let a = m.active {
                     LayerSections(kind: a.kind).id(a.id)
                 } else {
                     Hint("キャンバス上のレイヤーをクリックすると、位置・サイズ・色調などを編集できます。")
                 }
                 if m.hasDoc {
-                    CanvasSection(open: m.active == nil && m.tool != .crop).id(m.active == nil && m.tool != .crop)
+                    let open = m.active == nil && m.tool != .crop && m.tool != .select
+                    CanvasSection(open: open).id(open)
                 }
             }
+        }
+    }
+}
+
+struct SelectSection: View {
+    @EnvironmentObject var m: EditorModel
+
+    var body: some View {
+        PanelSection("範囲選択") {
+            Picker("", selection: $m.selectShape) {
+                ForEach(SelectShape.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            if let s = m.selection {
+                Text("選択範囲：\(Int(s.rect.minX.rounded())), \(Int(s.rect.minY.rounded()))  ·  \(Int(s.rect.width.rounded())) × \(Int(s.rect.height.rounded())) px")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+            } else {
+                Text("キャンバス上をドラッグして範囲を選びます（⇧ で正方形・正円）。範囲の中をドラッグすると動かせます。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ButtonGrid(items: [("すべてを選択 ⌘A", { m.selectAllCanvas() }), ("選択を解除 ⌘D", { m.deselect() })])
+            Text("選択中のレイヤー：\(m.active?.name ?? "なし")").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 4)
+            ButtonGrid(items: [
+                ("コピー ⌘C", { m.copySelection() }),
+                ("切り取り ⌘X", { m.cutSelection() }),
+            ]).disabled(m.active == nil)
+            ButtonGrid(items: [
+                ("結合してコピー ⇧⌘C", { m.copySelection(merged: true) }),
+                ("貼り付け ⌘V", { m.pasteFromClipboard() }),
+            ])
+            WideButton("範囲内を消去（Delete）") { m.eraseSelection() }.disabled(m.selection == nil || m.active == nil)
+            Text("範囲がないときは、コピー・切り取りはレイヤー全体が対象です。貼り付けは新しいレイヤーになり、PicEdit でコピーしたものは元の位置に置かれます。")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
