@@ -363,7 +363,13 @@ final class EditorModel: ObservableObject {
         offset = CGPoint(x: s.x - p.x * zoom, y: s.y - p.y * zoom)
     }
 
-    func setZoom(_ z: CGFloat) { zoomBy(z / zoom) }
+    /// Sets the zoom (the % button, ⌘1) and puts the canvas in the middle of the view.
+    func setZoom(_ z: CGFloat) {
+        guard hasDoc else { return }
+        zoom = clampv(z, 0.02, 32)
+        offset = CGPoint(x: ((viewSize.width - CGFloat(docW) * zoom) / 2).rounded(),
+                         y: ((viewSize.height - CGFloat(docH) * zoom) / 2).rounded())
+    }
 
     // MARK: crop
 
