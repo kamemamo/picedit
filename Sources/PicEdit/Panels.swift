@@ -171,47 +171,68 @@ struct PerspectiveSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             PanelSection("2. パース補正") {
-                Text("4 つの丸いハンドルを、壁や窓などの四隅にドラッグして合わせます。ドラッグ中は拡大鏡が出ます。囲みの中をドラッグすると全体を動かせます。")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Row("仕上がり") {
-                    Picker("", selection: Binding(get: { m.perspSize }, set: { v in
-                        if v == "custom", m.perspSize != "custom" {
-                            let s = m.perspAutoSize; m.perspW = s.width; m.perspH = s.height
-                        }
-                        m.perspSize = v
-                    })) { ForEach(sizes, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden()
+                Picker("", selection: $m.perspMode) {
+                    Text("ガイド線").tag("guides"); Text("四隅").tag("corners")
                 }
-                if m.perspSize == "custom" {
-                    Grid(horizontalSpacing: 8) {
-                        GridRow { NumField("幅", $m.perspW); NumField("高", $m.perspH) }
-                    }
-                }
-                let size = m.perspOutputSize
-                Text("仕上がりサイズ：\(Int(size.width)) × \(Int(size.height)) px").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
-                // live preview of the result, updated while the corners are dragged
-                if let p = m.perspPreview(box: CGSize(width: 536, height: 440)) {
-                    Image(decorative: p, scale: 2)
-                        .resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                        .background(CheckerBackground())
-                        .overlay(Rectangle().stroke(Color.white.opacity(0.25), lineWidth: 0.5))
-                        .frame(maxWidth: .infinity, maxHeight: 220)
-                        .help("補正後のプレビュー")
-                }
-                SliderRow("重ねて表示 %", $m.perspOverlay.scaled(100), 0...100)
-                Text("補正後の画像をキャンバスに半透明で重ねます（0 で重ねない）。").font(.system(size: 11)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Toggle("キャンバスを結果に合わせる", isOn: $m.perspFitCanvas).controlSize(.small)
-                HStack {
-                    Button("四隅をリセット (Esc)") { m.resetPersp() }.controlSize(.small)
-                    Spacer()
-                }
-                WideButton("補正を適用 (Return)", prominent: true) { m.applyPerspective() }
-                Text("建物の 2 つの面は 1 回では直せません。面ごとにレイヤーを複製して補正してください。")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .pickerStyle(.segmented).labelsHidden()
+                if m.perspMode == "guides" { guideControls } else { cornerControls }
             }
         } else {
             Hint("パース補正する画像レイヤーを選択してください（キャンバス上の画像をクリック）。")
         }
+    }
+
+    @ViewBuilder private var guideControls: some View {
+        Text("建物の柱や壁の端など、本当は平行な所をなぞるように線を引きます。同じ向きの線を 2 本引くと、その 2 本が平行になります（縦 2 本・横 2 本まで）。「垂直・水平にする」では、平行にしたうえで縦線を垂直、横線を水平にそろえます。線の端はドラッグで調整できます。")
+            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Picker("", selection: $m.guidesParallelOnly) {
+            Text("平行にする").tag(true); Text("垂直・水平にする").tag(false)
+        }
+        .pickerStyle(.segmented).labelsHidden()
+        Text(m.guideSummary).font(.system(size: 11, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+        if !m.guides.isEmpty {
+            if let p = m.guidePreview(box: CGSize(width: 536, height: 440)) {
+                preview(p)
+                if let w = m.guideWarp() {
+                    Text("仕上がりサイズ：\(Int(w.size.width)) × \(Int(w.size.height)) px（外側の透明な部分はあとで切り抜けます）")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    if w.crop != nil {
+                        Text("線が写真の近くで交わるので、交わる点に近い部分（引き伸ばされすぎる所）は切り落とします。")
+                            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } else {
+                Text("この線では補正できません。線どうしが写真の中で交わるほど傾いているか、縦と横の線がほぼ同じ向きです。線の位置や向きを見直してください。").font(.system(size: 11)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        Toggle("キャンバスを結果に合わせる", isOn: $m.perspFitCanvas).controlSize(.small)
+        HStack {
+            Button("最後の線を消す (Delete)") { if !m.guides.isEmpty { m.guides.removeLast() } }.controlSize(.small).disabled(m.guides.isEmpty)
+            Button("全部消す (Esc)") { m.guides = [] }.controlSize(.small).disabled(m.guides.isEmpty)
+            Spacer()
+        }
+        WideButton("補正を適用 (Return)", prominent: true) { m.applyGuides() }.disabled(m.guides.isEmpty)
+    }
+
+    private func preview(_ p: CGImage) -> some View {
+        Image(decorative: p, scale: 2)
+            .resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+            .background(CheckerBackground())
+            .overlay(Rectangle().stroke(Color.white.opacity(0.25), lineWidth: 0.5))
+            .frame(maxWidth: .infinity, maxHeight: 220)
+            .help("補正後のプレビュー")
+    }
+
+    @ViewBuilder private var cornerControls: some View {
+        Text("写真の四隅の丸いハンドルをドラッグすると、その角が引っ張られて写真も一緒に変形します（外へ引けば広がります）。建物の縦の線がまっすぐになるように、上の角を外へ広げるなどして合わせます。囲みの中をドラッグすると全体が動きます。")
+            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Toggle("キャンバスを結果に合わせる", isOn: $m.perspFitCanvas).controlSize(.small)
+        HStack {
+            Button("元の形に戻す (Esc)") { m.resetPersp() }.controlSize(.small)
+            Spacer()
+        }
+        WideButton("変形を適用 (Return)", prominent: true) { m.applyDistort() }
     }
 }
 

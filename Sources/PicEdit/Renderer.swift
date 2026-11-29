@@ -56,21 +56,16 @@ final class Renderer {
         return cg
     }
 
-    /// Maps the quad `q` (image pixels, y-down: top-left, top-right, bottom-right, bottom-left)
-    /// of `img` onto a `size` rectangle.
-    func rectify(_ img: CGImage, quad q: [CGPoint], size: CGSize) -> CGImage? {
-        let h = CGFloat(img.height)
-        func v(_ p: CGPoint) -> CIVector { CIVector(x: p.x, y: h - p.y) }   // Core Image is y-up
-        let out = CIImage(cgImage: img).applyingFilter("CIPerspectiveCorrection", parameters: [
+    /// Draws `img` with its four corners moved to `to` (y-down: top-left, top-right, bottom-right,
+    /// bottom-left) on a `size` canvas — a projective warp.
+    func warp(_ img: CGImage, to q: [CGPoint], size: CGSize) -> CGImage? {
+        let H = size.height
+        func v(_ p: CGPoint) -> CIVector { CIVector(x: p.x, y: H - p.y) }   // Core Image is y-up
+        let out = CIImage(cgImage: img).applyingFilter("CIPerspectiveTransform", parameters: [
             "inputTopLeft": v(q[0]), "inputTopRight": v(q[1]), "inputBottomRight": v(q[2]), "inputBottomLeft": v(q[3]),
         ])
-        guard out.extent.width >= 1, out.extent.height >= 1,
-              let flat = ci.createCGImage(out, from: out.extent, format: .RGBA8, colorSpace: cs) else { return nil }
-        let W = max(1, Int(size.width.rounded())), H = max(1, Int(size.height.rounded()))
-        let ctx = context(W, H)
-        ctx.interpolationQuality = .high
-        ctx.draw(flat, in: CGRect(x: 0, y: 0, width: W, height: H))
-        return ctx.makeImage()
+        let rect = CGRect(x: 0, y: 0, width: max(1, size.width.rounded()), height: max(1, size.height.rounded()))
+        return ci.createCGImage(out, from: rect, format: .RGBA8, colorSpace: cs)
     }
 
     /// A copy of `img` no larger than 256 px, for thumbnails.

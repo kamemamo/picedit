@@ -23,16 +23,19 @@ final class EditorModel: ObservableObject {
             if tool != .perspective { perspCorners = nil }
         }
     }
+    /// Perspective tool mode: "guides" (lines that should be vertical / horizontal) or "corners".
+    @Published var perspMode = "guides"
+    /// Guide lines drawn on the picture (document coordinates).
+    @Published var guides: [GuideLine] = []
+    /// true: guide pairs only become parallel (their direction is kept); false: they become vertical / horizontal.
+    @Published var guidesParallelOnly = true
+    /// The line being drawn.
+    @Published var guideDraft: GuideLine?
     /// Perspective tool: the four corners (document coordinates: top-left, top-right, bottom-right, bottom-left).
     @Published var perspCorners: [CGPoint]?
-    /// "auto", "1024", "2048", "4096" or "custom"
-    @Published var perspSize = "auto"
-    @Published var perspW = 1024.0
-    @Published var perspH = 1024.0
     @Published var perspFitCanvas = true
     @Published var showLensGrid = true
-    /// Opacity of the corrected result laid over the canvas while adjusting (0 = off).
-    @Published var perspOverlay = 0.5
+
     @Published var crop: CGRect?
     /// Area chosen with the selection tool (document pixels).
     @Published var selection: Selection?

@@ -32,6 +32,8 @@ private enum DragMode {
     case selNew(anchor: CGPoint)
     case selMove(p0: CGPoint, r0: CGRect)
     case perspCorner(i: Int)
+    case guideNew(a: CGPoint)
+    case guideEnd(i: Int, end: Int)
     case perspMove(p0: CGPoint, c0: [CGPoint])
 }
 
@@ -47,7 +49,12 @@ final class CanvasNSView: NSView {
     private var drag: DragState?
     private var spaceDown = false
     private var mouse: CGPoint?
-    private var cache: (version: Int, k: CGFloat, img: CGImage)?
+    private var cache: (version: Int, k: CGFloat, hidden: Int?, img: CGImage)?
+
+    /// The layer being distorted is drawn by the perspective tool itself, not in the composite.
+    private func distortingId(_ m: EditorModel) -> Int? {
+        m.tool == .perspective && m.perspMode == "corners" && m.perspCorners != nil ? m.perspLayer?.id : nil
+    }
     private var didInitialFit = false
     private var nudgeTask: Task<Void, Never>?
 
@@ -99,9 +106,11 @@ final class CanvasNSView: NSView {
         let backing = window?.backingScaleFactor ?? 2
         // render at (roughly) screen resolution, never above 100%
         let k = min(1, pow(2, ceil(log2(max(m.zoom * backing, 1 / 64)))))
-        if let c = cache, c.version == m.contentVersion, c.k == k { return c.img }
-        guard let img = m.R.composite(layers: m.layers, bg: m.bg, w: m.docW, h: m.docH, scale: k) else { return nil }
-        cache = (m.contentVersion, k, img)
+        let hidden = distortingId(m)
+        if let c = cache, c.version == m.contentVersion, c.k == k, c.hidden == hidden { return c.img }
+        let shown = hidden == nil ? m.layers : m.layers.map { var l = $0; if l.id == hidden { l.visible = false }; return l }
+        guard let img = m.R.composite(layers: shown, bg: m.bg, w: m.docW, h: m.docH, scale: k) else { return nil }
+        cache = (m.contentVersion, k, hidden, img)
         return img
     }
 
@@ -183,48 +192,25 @@ final class CanvasNSView: NSView {
 
         // perspective tool: straight grid over the canvas (to judge lens distortion), the quad, its grid, handles, loupe
         if m.tool == .perspective {
-            if m.showLensGrid {
-                ctx.saveGState()
-                ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.22)); ctx.setLineWidth(1)
-                let n: CGFloat = 12
-                let step = max(docRect.width, docRect.height) / n
-                var x = docRect.minX + step
-                while x < docRect.maxX - 0.5 { ctx.move(to: CGPoint(x: round(x) + 0.5, y: docRect.minY)); ctx.addLine(to: CGPoint(x: round(x) + 0.5, y: docRect.maxY)); x += step }
-                var y = docRect.minY + step
-                while y < docRect.maxY - 0.5 { ctx.move(to: CGPoint(x: docRect.minX, y: round(y) + 0.5)); ctx.addLine(to: CGPoint(x: docRect.maxX, y: round(y) + 0.5)); y += step }
-                ctx.strokePath()
-                ctx.restoreGState()
-            }
-            if let c = m.perspCorners, c.count == 4 {
+            // in guides mode the straight grid goes here; in corners mode it is drawn on top of the distorted picture
+            if m.showLensGrid && m.perspMode == "guides" { drawStraightGrid(ctx, docRect) }
+            if m.perspMode == "guides" {
+                drawGuides(ctx, m)
+            } else if let c = m.perspCorners, c.count == 4 {
                 let q = c.map(m.toView)
-                func lerp(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint { CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t) }
                 ctx.saveGState()
-                let backing = window?.backingScaleFactor ?? 2
-                if m.perspOverlay > 0,
-                   let res = m.perspPreview(box: CGSize(width: min(docRect.width * backing, 2400).rounded(), height: min(docRect.height * backing, 2400).rounded())) {
-                    // the corrected result, laid over the whole canvas so the original shows through
-                    let s = min(docRect.width / CGFloat(res.width), docRect.height / CGFloat(res.height))
-                    let w = CGFloat(res.width) * s, h = CGFloat(res.height) * s
-                    let r = CGRect(x: docRect.midX - w / 2, y: docRect.midY - h / 2, width: w, height: h)
+                // the picture with its corners where the handles are (it stretches with them)
+                if let (img, r) = m.distortPreview(viewQuad: q, backing: window?.backingScaleFactor ?? 2) {
                     ctx.saveGState()
-                    ctx.setAlpha(m.perspOverlay)
+                    // not clipped to the canvas: corners pulled outward show the picture spreading there too
+                    if !m.perspFitCanvas { ctx.clip(to: docRect) }
+                    ctx.setAlpha(m.perspLayer?.opacity ?? 1)
                     ctx.interpolationQuality = .high
-                    Renderer.drawUpright(ctx, res, r)
+                    Renderer.drawUpright(ctx, img, r)
                     ctx.restoreGState()
-                } else {
-                    // dim what will be cut away
-                    ctx.setFillColor(CGColor(gray: 0, alpha: 0.35))
-                    ctx.addRect(bounds); ctx.addLines(between: q); ctx.closePath(); ctx.fillPath(using: .evenOdd)
                 }
-                // grid inside the quad
-                ctx.setStrokeColor(CGColor(srgbRed: 1, green: 0.85, blue: 0.3, alpha: 0.55)); ctx.setLineWidth(1)
-                let n = 6
-                for k in 1..<n {
-                    let t = CGFloat(k) / CGFloat(n)
-                    ctx.move(to: lerp(q[0], q[1], t)); ctx.addLine(to: lerp(q[3], q[2], t))
-                    ctx.move(to: lerp(q[0], q[3], t)); ctx.addLine(to: lerp(q[1], q[2], t))
-                }
-                ctx.strokePath()
+                // straight grid over the picture: compare the building's lines with it
+                if m.showLensGrid { drawStraightGrid(ctx, bounds, strong: true) }
                 ctx.setStrokeColor(CGColor(srgbRed: 1, green: 0.85, blue: 0.3, alpha: 1)); ctx.setLineWidth(1.5)
                 ctx.addLines(between: q); ctx.closePath(); ctx.strokePath()
                 for p in q {
@@ -233,7 +219,6 @@ final class CanvasNSView: NSView {
                     ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.8)); ctx.setLineWidth(1.5); ctx.strokeEllipse(in: r)
                 }
                 ctx.restoreGState()
-                if case let .perspCorner(i) = drag?.mode { drawLoupe(ctx, m, docPoint: c[i], viewPoint: q[i]) }
             }
         }
 
@@ -288,6 +273,66 @@ final class CanvasNSView: NSView {
         ctx.strokePath()
         ctx.restoreGState()
         ctx.setStrokeColor(.white); ctx.setLineWidth(2); ctx.strokeEllipse(in: loupe)
+    }
+
+    /// Evenly spaced straight lines over `r` (about 12 across the longer side, aligned to whole pixels).
+    private func drawStraightGrid(_ ctx: CGContext, _ r: CGRect, strong: Bool = false) {
+        let step = max(24, max(r.width, r.height) / (strong ? 16 : 12))
+        let path = CGMutablePath()
+        var x = r.minX + step
+        while x < r.maxX - 0.5 { path.move(to: CGPoint(x: round(x) + 0.5, y: r.minY)); path.addLine(to: CGPoint(x: round(x) + 0.5, y: r.maxY)); x += step }
+        var y = r.minY + step
+        while y < r.maxY - 0.5 { path.move(to: CGPoint(x: r.minX, y: round(y) + 0.5)); path.addLine(to: CGPoint(x: r.maxX, y: round(y) + 0.5)); y += step }
+        ctx.saveGState()
+        if strong {
+            // dark line under a light one, so it shows on both sky and walls
+            ctx.addPath(path); ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.35)); ctx.setLineWidth(2); ctx.strokePath()
+            ctx.addPath(path); ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.55)); ctx.setLineWidth(1); ctx.strokePath()
+        } else {
+            ctx.addPath(path); ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.22)); ctx.setLineWidth(1); ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawGuides(_ ctx: CGContext, _ m: EditorModel) {
+        let vCol = CGColor(srgbRed: 0.25, green: 0.85, blue: 1, alpha: 1), hCol = CGColor(srgbRed: 1, green: 0.4, blue: 0.75, alpha: 1)
+        var all = m.guides.enumerated().map { ($0.offset, $0.element) }
+        if let d = m.guideDraft { all.append((-1, d)) }
+        for (_, g) in all {
+            let a = m.toView(g.a), b = m.toView(g.b)
+            let col = g.vertical ? vCol : hCol
+            ctx.saveGState()
+            // dark under-stroke so the line shows on any picture
+            ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.6)); ctx.setLineWidth(3.5)
+            ctx.move(to: a); ctx.addLine(to: b); ctx.strokePath()
+            ctx.setStrokeColor(col); ctx.setLineWidth(1.5)
+            ctx.move(to: a); ctx.addLine(to: b); ctx.strokePath()
+            for p in [a, b] {
+                let r = CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)
+                ctx.setFillColor(col); ctx.fillEllipse(in: r)
+                ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.8)); ctx.setLineWidth(1.2); ctx.strokeEllipse(in: r)
+            }
+            ctx.restoreGState()
+            label(g.vertical ? "縦" : "横", at: CGPoint(x: (a.x + b.x) / 2 + 8, y: (a.y + b.y) / 2 - 10))
+        }
+        switch drag?.mode {
+        case .guideNew?: if let d = m.guideDraft { drawLoupe(ctx, m, docPoint: d.b, viewPoint: m.toView(d.b)) }
+        case let .guideEnd(i, end)?:
+            if m.guides.indices.contains(i) {
+                let p = end == 0 ? m.guides[i].a : m.guides[i].b
+                drawLoupe(ctx, m, docPoint: p, viewPoint: m.toView(p))
+            }
+        default: break
+        }
+    }
+
+    /// (guide index, 0 = start / 1 = end) of the guide end under `sp`.
+    private func guideEndAt(_ m: EditorModel, _ sp: CGPoint) -> (Int, Int)? {
+        for (i, g) in m.guides.enumerated().reversed() {
+            if hypot(m.toView(g.a).x - sp.x, m.toView(g.a).y - sp.y) < 10 { return (i, 0) }
+            if hypot(m.toView(g.b).x - sp.x, m.toView(g.b).y - sp.y) < 10 { return (i, 1) }
+        }
+        return nil
     }
 
     private func perspHandleAt(_ m: EditorModel, _ sp: CGPoint) -> Int? {
@@ -381,6 +426,15 @@ final class CanvasNSView: NSView {
                 m.selection = nil   // a click without dragging clears the selection
                 drag = DragState(mode: .selNew(anchor: m.clampDoc(p)))
             }
+        case .perspective where m.perspMode == "guides":
+            if m.perspLayer == nil, let hit = m.topHit(p), hit.kind == .image {
+                m.setActive(hit.id)
+            } else if let (i, end) = guideEndAt(m, sp) {
+                drag = DragState(mode: .guideEnd(i: i, end: end))
+            } else if m.perspLayer != nil {
+                m.guideDraft = GuideLine(a: p, b: p)
+                drag = DragState(mode: .guideNew(a: p))
+            }
         case .perspective:
             if let i = perspHandleAt(m, sp) {
                 drag = DragState(mode: .perspCorner(i: i))
@@ -445,6 +499,15 @@ final class CanvasNSView: NSView {
             m.selection = Selection(rect: r, ellipse: m.selectShape == .ellipse)
         case let .perspCorner(i):
             m.perspCorners?[i] = p
+        case let .guideNew(a):
+            var b = p
+            if shift {   // exactly vertical / horizontal on screen is not useful here; shift snaps to 15° steps instead
+                let ang = (atan2(p.y - a.y, p.x - a.x) / (.pi / 12)).rounded() * (.pi / 12), len = hypot(p.x - a.x, p.y - a.y)
+                b = CGPoint(x: a.x + cos(ang) * len, y: a.y + sin(ang) * len)
+            }
+            m.guideDraft = GuideLine(a: a, b: b)
+        case let .guideEnd(i, end):
+            if m.guides.indices.contains(i) { if end == 0 { m.guides[i].a = p } else { m.guides[i].b = p } }
         case let .perspMove(p0, c0):
             m.perspCorners = c0.map { CGPoint(x: $0.x + p.x - p0.x, y: $0.y + p.y - p0.y) }
         case let .selMove(p0, r0):
@@ -469,6 +532,9 @@ final class CanvasNSView: NSView {
             if let c = m.crop, c.width < 3 || c.height < 3 { m.crop = nil }
         case .selNew, .selMove:
             if let s = m.selection, s.rect.width < 2 || s.rect.height < 2 { m.selection = nil }
+        case .guideNew:
+            if let g = m.guideDraft, hypot(g.b.x - g.a.x, g.b.y - g.a.y) * m.zoom >= 12 { m.addGuide(g) }
+            m.guideDraft = nil
         default:
             if d.moved { m.commit() }
         }
@@ -515,6 +581,8 @@ final class CanvasNSView: NSView {
             if let sp, cropHandleAt(m, sp) != nil { NSCursor.crosshair.set() }
             else if let sp, let c = m.crop, c.contains(m.toDoc(sp)) { NSCursor.openHand.set() }
             else { NSCursor.crosshair.set() }
+        case .perspective where m.perspMode == "guides":
+            if let sp, guideEndAt(m, sp) != nil { NSCursor.openHand.set() } else { NSCursor.crosshair.set() }
         case .perspective:
             if let sp, perspHandleAt(m, sp) != nil { NSCursor.crosshair.set() }
             else if let sp, perspContains(m, m.toDoc(sp)) { NSCursor.openHand.set() }
@@ -543,13 +611,15 @@ final class CanvasNSView: NSView {
             return
         case 36, 76: // return
             if m.tool == .crop, m.crop != nil { m.cropCanvas() }
-            if m.tool == .perspective, m.perspCorners != nil { m.applyPerspective() }
+            if m.tool == .perspective { m.perspMode == "guides" ? m.applyGuides() : m.applyDistort() }
             return
         case 53: // escape
-            if m.tool == .perspective, m.perspCorners != nil { m.resetPersp() }
+            if m.tool == .perspective, m.perspMode == "guides", !m.guides.isEmpty { m.guides = [] }
+            else if m.tool == .perspective, m.perspCorners != nil { m.resetPersp() }
             else if m.crop != nil { m.crop = nil } else if m.selection != nil { m.deselect() } else { m.setActive(nil) }
             return
-        case 51, 117: // delete: the selected area if there is one, otherwise the layer
+        case 51, 117: // delete: the last guide line, the selected area, or the layer
+            if m.tool == .perspective { if m.perspMode == "guides", !m.guides.isEmpty { m.guides.removeLast() }; return }
             if m.selection != nil { m.eraseSelection() } else { m.deleteLayer() }
             return
         case 123, 124, 125, 126:
