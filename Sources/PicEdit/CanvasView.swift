@@ -199,9 +199,23 @@ final class CanvasNSView: NSView {
                 let q = c.map(m.toView)
                 func lerp(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint { CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t) }
                 ctx.saveGState()
-                // dim what will be cut away
-                ctx.setFillColor(CGColor(gray: 0, alpha: 0.35))
-                ctx.addRect(bounds); ctx.addLines(between: q); ctx.closePath(); ctx.fillPath(using: .evenOdd)
+                let backing = window?.backingScaleFactor ?? 2
+                if m.perspOverlay > 0,
+                   let res = m.perspPreview(box: CGSize(width: min(docRect.width * backing, 2400).rounded(), height: min(docRect.height * backing, 2400).rounded())) {
+                    // the corrected result, laid over the whole canvas so the original shows through
+                    let s = min(docRect.width / CGFloat(res.width), docRect.height / CGFloat(res.height))
+                    let w = CGFloat(res.width) * s, h = CGFloat(res.height) * s
+                    let r = CGRect(x: docRect.midX - w / 2, y: docRect.midY - h / 2, width: w, height: h)
+                    ctx.saveGState()
+                    ctx.setAlpha(m.perspOverlay)
+                    ctx.interpolationQuality = .high
+                    Renderer.drawUpright(ctx, res, r)
+                    ctx.restoreGState()
+                } else {
+                    // dim what will be cut away
+                    ctx.setFillColor(CGColor(gray: 0, alpha: 0.35))
+                    ctx.addRect(bounds); ctx.addLines(between: q); ctx.closePath(); ctx.fillPath(using: .evenOdd)
+                }
                 // grid inside the quad
                 ctx.setStrokeColor(CGColor(srgbRed: 1, green: 0.85, blue: 0.3, alpha: 0.55)); ctx.setLineWidth(1)
                 let n = 6

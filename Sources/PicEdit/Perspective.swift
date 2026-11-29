@@ -55,10 +55,12 @@ extension EditorModel {
         let f = CGFloat(small.width) / CGFloat(full.width)
         let k = min(box.width / out.width, box.height / out.height)
         let size = CGSize(width: max(1, (out.width * k).rounded()), height: max(1, (out.height * k).rounded()))
+        let slot = "\(box)"
         let key = "\(ObjectIdentifier(small).hashValue)|\(q)|\(size)"
-        if let c = R.perspPreviewCache, c.key == key { return c.img }
+        if let c = R.perspPreviewCache[slot], c.key == key { return c.img }
         guard let img = R.rectify(small, quad: q.map { CGPoint(x: $0.x * f, y: $0.y * f) }, size: size) else { return nil }
-        R.perspPreviewCache = (key, img)
+        if R.perspPreviewCache.count > 4 { R.perspPreviewCache.removeAll() }
+        R.perspPreviewCache[slot] = (key, img)
         return img
     }
 

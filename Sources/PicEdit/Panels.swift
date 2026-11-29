@@ -197,6 +197,9 @@ struct PerspectiveSection: View {
                         .frame(maxWidth: .infinity, maxHeight: 220)
                         .help("補正後のプレビュー")
                 }
+                SliderRow("重ねて表示 %", $m.perspOverlay.scaled(100), 0...100)
+                Text("補正後の画像をキャンバスに半透明で重ねます（0 で重ねない）。").font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Toggle("キャンバスを結果に合わせる", isOn: $m.perspFitCanvas).controlSize(.small)
                 HStack {
                     Button("四隅をリセット (Esc)") { m.resetPersp() }.controlSize(.small)

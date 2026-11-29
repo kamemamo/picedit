@@ -20,7 +20,8 @@ final class Renderer {
     private var smallCache: [Int: (src: ObjectIdentifier, img: CGImage)] = [:]
     private var lensCache: [Int: (src: ObjectIdentifier, k: Double, img: CGImage)] = [:]
     private var proxyCache: [Int: (src: ObjectIdentifier, img: CGImage)] = [:]
-    var perspPreviewCache: (key: String, img: CGImage)?
+    /// Perspective previews by size (the panel and the canvas overlay each keep one).
+    var perspPreviewCache: [String: (key: String, img: CGImage)] = [:]
 
     /// A copy of `img` no larger than `maxSide`, for live previews.
     func proxy(_ img: CGImage, id: Int, maxSide: CGFloat = 1200) -> CGImage {

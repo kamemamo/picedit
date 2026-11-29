@@ -31,6 +31,8 @@ final class EditorModel: ObservableObject {
     @Published var perspH = 1024.0
     @Published var perspFitCanvas = true
     @Published var showLensGrid = true
+    /// Opacity of the corrected result laid over the canvas while adjusting (0 = off).
+    @Published var perspOverlay = 0.5
     @Published var crop: CGRect?
     /// Area chosen with the selection tool (document pixels).
     @Published var selection: Selection?
