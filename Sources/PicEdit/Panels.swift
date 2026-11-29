@@ -172,13 +172,49 @@ struct PerspectiveSection: View {
             }
             PanelSection("2. パース補正") {
                 Picker("", selection: $m.perspMode) {
-                    Text("ガイド線").tag("guides"); Text("四隅").tag("corners")
+                    Text("4点").tag("points"); Text("ガイド線").tag("guides"); Text("四隅").tag("corners")
                 }
                 .pickerStyle(.segmented).labelsHidden()
-                if m.perspMode == "guides" { guideControls } else { cornerControls }
+                switch m.perspMode {
+                case "points": pointControls
+                case "guides": guideControls
+                default: cornerControls
+                }
             }
         } else {
             Hint("パース補正する画像レイヤーを選択してください（キャンバス上の画像をクリック）。")
+        }
+    }
+
+    @ViewBuilder private var pointControls: some View {
+        Text("壁や窓など、正面から見ると長方形の所の四隅を 1 つずつクリックします。その四角が直角の長方形になるように、写真全体を補正します。点はドラッグで動かせ、ドラッグ中は拡大鏡が出ます。")
+            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(m.pointsSummary).font(.system(size: 11, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+        if m.perspPoints.count == 4 { warpPreview }
+        Toggle("キャンバスを結果に合わせる", isOn: $m.perspFitCanvas).controlSize(.small)
+        HStack {
+            Button("最後の点を消す (Delete)") { if !m.perspPoints.isEmpty { m.perspPoints.removeLast() } }.controlSize(.small).disabled(m.perspPoints.isEmpty)
+            Button("全部消す (Esc)") { m.perspPoints = [] }.controlSize(.small).disabled(m.perspPoints.isEmpty)
+            Spacer()
+        }
+        WideButton("補正を適用 (Return)", prominent: true) { m.applyGuides() }.disabled(m.perspPoints.count < 4)
+    }
+
+    /// Preview of the correction for the guide-line and four-point modes.
+    @ViewBuilder private var warpPreview: some View {
+        if let p = m.guidePreview(box: CGSize(width: 536, height: 440)) {
+            preview(p)
+            if let w = m.guideWarp() {
+                Text("仕上がりサイズ：\(Int(w.size.width)) × \(Int(w.size.height)) px（外側の透明な部分はあとで切り抜けます）")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                if w.crop != nil {
+                    Text("補正すると引き伸ばされすぎる部分（遠くの空など）は切り落とします。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else {
+            Text("この形では補正できません。点や線の位置を見直してください。").font(.system(size: 11)).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -415,7 +451,7 @@ struct TransformSection: View {
             let s = m.R.size(l)
             l.rot = 0
             let sx = Double(m.docW) / s.width, sy = Double(m.docH) / s.height
-            l.scale = cover ? max(sx, sy) : min(sx, sy)
+            l.scale = cover ? max(sx, sy) : min(sx, sy); l.stretch = 1
             l.cx = Double(m.docW) / 2; l.cy = Double(m.docH) / 2
         }
     }
@@ -429,10 +465,18 @@ struct TransformSection: View {
                     NumField("回転 °", Binding(get: { m.active?.rot ?? 0 }, set: { v in m.mutateActive { $0.rot = normDeg(v) } }))
                 }
             }
-            if let a = m.active {
-                let s = m.R.size(a)
-                Text("表示サイズ：\(Int((s.width * a.scale).rounded())) × \(Int((s.height * a.scale).rounded())) px")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            if m.active != nil {
+                Grid(horizontalSpacing: 8, verticalSpacing: 6) {
+                    GridRow { NumField("幅 px", sizeBinding(0)); NumField("高さ px", sizeBinding(1)) }
+                }
+                HStack {
+                    Toggle("縦横比を固定", isOn: $m.lockAspect).controlSize(.small)
+                    Spacer()
+                    Button("比率を元に戻す") { m.mutateActive(now: true) { $0.scale *= ($0.stretch).squareRoot(); $0.stretch = 1 } }
+                        .controlSize(.small).disabled((m.active?.stretch ?? 1) == 1)
+                }
+                Text("辺の真ん中の四角をドラッグすると、幅だけ・高さだけを変えられます。").font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ButtonGrid(items: [
                 ("⟲ 90°", { m.mutateActive(now: true) { $0.rot = normDeg($0.rot - 90) } }),
@@ -442,9 +486,32 @@ struct TransformSection: View {
                 ("中央に配置", { m.mutateActive(now: true) { $0.cx = Double(m.docW) / 2; $0.cy = Double(m.docH) / 2 } }),
                 ("全体に収める", { fitLayer(cover: false) }),
                 ("全面を覆う", { fitLayer(cover: true) }),
-                ("リセット", { m.mutateActive(now: true) { $0.scale = 1; $0.rot = 0; $0.flipX = false; $0.flipY = false } }),
+                ("リセット", { m.mutateActive(now: true) { $0.scale = 1; $0.stretch = 1; $0.rot = 0; $0.flipX = false; $0.flipY = false } }),
             ])
         }
+    }
+
+    /// Displayed width (0) or height (1) in pixels; with the ratio unlocked only that side changes.
+    private func sizeBinding(_ axis: Int) -> Binding<Double> {
+        Binding(get: {
+            guard let a = m.active else { return 0 }
+            let s = m.R.size(a)
+            return (axis == 0 ? s.width * a.scale : s.height * a.scaleY).rounded()
+        }, set: { v in
+            guard v >= 1 else { return }
+            m.mutateActive { l in
+                let s = m.R.size(l)
+                if axis == 0 {
+                    let h = s.height * l.scaleY
+                    l.scale = v / s.width
+                    if !m.lockAspect { l.stretch = h / (s.height * l.scale) }
+                } else if m.lockAspect {
+                    l.scale = v / (s.height * l.stretch)
+                } else {
+                    l.stretch = v / (s.height * l.scale)
+                }
+            }
+        })
     }
 }
 

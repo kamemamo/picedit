@@ -366,7 +366,7 @@ final class Renderer {
         }
         ctx.translateBy(x: l.cx, y: l.cy)
         ctx.rotate(by: l.rot * .pi / 180)
-        ctx.scaleBy(x: l.scale * (l.flipX ? -1 : 1), y: l.scale * (l.flipY ? -1 : 1))
+        ctx.scaleBy(x: l.scale * (l.flipX ? -1 : 1), y: l.scaleY * (l.flipY ? -1 : 1))
         ctx.interpolationQuality = .high
         Renderer.drawUpright(ctx, src, CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
         ctx.restoreGState()
@@ -423,7 +423,7 @@ final class Renderer {
     /// surroundings, and its filters / rotation / flip (but not opacity or blend mode).
     func thumb(_ l: Layer, docW: Int, docH: Int) -> CGImage {
         let src = source(l)
-        let key = "\(ObjectIdentifier(src).hashValue)|\(docW)x\(docH)|\(l.cx),\(l.cy),\(l.scale),\(l.rot),\(l.flipX),\(l.flipY)|\(l.filters)|\(l.grade)"
+        let key = "\(ObjectIdentifier(src).hashValue)|\(docW)x\(docH)|\(l.cx),\(l.cy),\(l.scale),\(l.stretch),\(l.rot),\(l.flipX),\(l.flipY)|\(l.filters)|\(l.grade)"
         if let c = thumbCache[l.id], c.key == key { return c.img }
         let k = min(88 / CGFloat(max(1, docW)), 64 / CGFloat(max(1, docH)))
         let W = max(1, Int((CGFloat(docW) * k).rounded())), H = max(1, Int((CGFloat(docH) * k).rounded()))

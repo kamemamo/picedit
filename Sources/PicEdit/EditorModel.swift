@@ -23,18 +23,22 @@ final class EditorModel: ObservableObject {
             if tool != .perspective { perspCorners = nil }
         }
     }
-    /// Perspective tool mode: "guides" (lines that should be vertical / horizontal) or "corners".
-    @Published var perspMode = "guides"
+    /// Perspective tool mode: "points" (four points → rectangle), "guides" (lines) or "corners" (distort).
+    @Published var perspMode = "points"
     /// Guide lines drawn on the picture (document coordinates).
     @Published var guides: [GuideLine] = []
     /// true: guide pairs only become parallel (their direction is kept); false: they become vertical / horizontal.
     @Published var guidesParallelOnly = true
+    /// Four-point mode: the points placed on the corners of what should become a rectangle (document coordinates).
+    @Published var perspPoints: [CGPoint] = []
     /// The line being drawn.
     @Published var guideDraft: GuideLine?
     /// Perspective tool: the four corners (document coordinates: top-left, top-right, bottom-right, bottom-left).
     @Published var perspCorners: [CGPoint]?
     @Published var perspFitCanvas = true
     @Published var showLensGrid = true
+    /// Transform panel: changing the width or height keeps the other in proportion.
+    @Published var lockAspect = true
 
     @Published var crop: CGRect?
     /// Area chosen with the selection tool (document pixels).
@@ -179,12 +183,12 @@ final class EditorModel: ObservableObject {
             get: { [unowned self] in
                 guard let l = self.active else { return 0 }
                 let s = self.R.size(l)
-                return (axis == 0 ? l.cx - s.width * l.scale / 2 : l.cy - s.height * l.scale / 2).rounded()
+                return (axis == 0 ? l.cx - s.width * l.scale / 2 : l.cy - s.height * l.scaleY / 2).rounded()
             },
             set: { [unowned self] v in
                 guard let l = self.active else { return }
                 let s = self.R.size(l)
-                self.mutateActive { if axis == 0 { $0.cx = v + s.width * l.scale / 2 } else { $0.cy = v + s.height * l.scale / 2 } }
+                self.mutateActive { if axis == 0 { $0.cx = v + s.width * l.scale / 2 } else { $0.cy = v + s.height * l.scaleY / 2 } }
             })
     }
 
@@ -311,7 +315,7 @@ final class EditorModel: ObservableObject {
         let dx = Double(W - docW) / 2, dy = Double(H - docH) / 2
         layers = layers.map { l in
             var l = l
-            if scaleContent { l.cx *= sx; l.cy *= sy; l.scale *= (sx * sy).squareRoot() } else { l.cx += dx; l.cy += dy }
+            if scaleContent { l.cx *= sx; l.cy *= sy; l.scale *= sx; l.stretch *= sy / sx } else { l.cx += dx; l.cy += dy }
             return l
         }
         docW = W; docH = H; crop = nil; selection = nil; fit(); commit()
@@ -320,15 +324,16 @@ final class EditorModel: ObservableObject {
     // MARK: geometry
 
     func corners(_ l: Layer) -> [CGPoint] {
-        let s = R.size(l), r = l.rot * .pi / 180, c = cos(r), sn = sin(r), k = l.scale
-        return [(-s.width / 2, -s.height / 2), (s.width / 2, -s.height / 2), (s.width / 2, s.height / 2), (-s.width / 2, s.height / 2)]
-            .map { CGPoint(x: l.cx + ($0.0 * c - $0.1 * sn) * k, y: l.cy + ($0.0 * sn + $0.1 * c) * k) }
+        let s = R.size(l), r = l.rot * .pi / 180, c = cos(r), sn = sin(r)
+        let w = s.width / 2 * l.scale, h = s.height / 2 * l.scaleY
+        return [(-w, -h), (w, -h), (w, h), (-w, h)]
+            .map { CGPoint(x: l.cx + $0.0 * c - $0.1 * sn, y: l.cy + $0.0 * sn + $0.1 * c) }
     }
 
     func hit(_ l: Layer, _ p: CGPoint) -> Bool {
         let s = R.size(l), r = -l.rot * .pi / 180
         let dx = p.x - l.cx, dy = p.y - l.cy
-        let lx = (dx * cos(r) - dy * sin(r)) / l.scale, ly = (dx * sin(r) + dy * cos(r)) / l.scale
+        let lx = (dx * cos(r) - dy * sin(r)) / l.scale, ly = (dx * sin(r) + dy * cos(r)) / l.scaleY
         return abs(lx) <= s.width / 2 && abs(ly) <= s.height / 2
     }
 
@@ -446,7 +451,7 @@ final class EditorModel: ObservableObject {
         Renderer.drawUpright(ctx, src, CGRect(x: 0, y: 0, width: w, height: h))
         ctx.setBlendMode(.clear)
         ctx.translateBy(x: w / 2, y: h / 2)
-        ctx.scaleBy(x: 1 / (l.scale * (l.flipX ? -1 : 1)), y: 1 / (l.scale * (l.flipY ? -1 : 1)))
+        ctx.scaleBy(x: 1 / (l.scale * (l.flipX ? -1 : 1)), y: 1 / (l.scaleY * (l.flipY ? -1 : 1)))
         ctx.rotate(by: -l.rot * .pi / 180)
         ctx.translateBy(x: -l.cx, y: -l.cy)
         ctx.addPath(path); ctx.fillPath()
@@ -478,7 +483,7 @@ final class EditorModel: ObservableObject {
         guard let cut = src.cropping(to: r) else { return }
         // move the centre so the remaining pixels stay in place
         let dx = (r.midX - CGFloat(src.width) / 2) * l.scale * (l.flipX ? -1 : 1)
-        let dy = (r.midY - CGFloat(src.height) / 2) * l.scale * (l.flipY ? -1 : 1)
+        let dy = (r.midY - CGFloat(src.height) / 2) * l.scaleY * (l.flipY ? -1 : 1)
         let a = l.rot * .pi / 180
         l.cx += dx * cos(a) - dy * sin(a)
         l.cy += dx * sin(a) + dy * cos(a)
@@ -511,7 +516,7 @@ final class EditorModel: ObservableObject {
         let img = renderRegion(layers[i], r)
         layers[i].kind = .image; layers[i].image = img
         layers[i].cx = r.midX; layers[i].cy = r.midY
-        layers[i].scale = 1; layers[i].rot = 0; layers[i].flipX = false; layers[i].flipY = false
+        layers[i].scale = 1; layers[i].stretch = 1; layers[i].rot = 0; layers[i].flipX = false; layers[i].flipY = false
         crop = nil; tool = .move; commit(); showToast("レイヤーをトリミングしました")
     }
 

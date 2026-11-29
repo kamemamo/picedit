@@ -10,7 +10,7 @@ extension EditorModel {
 
     /// Puts the four handles on the selected layer's corners (for distorting) and clears the guides.
     func resetPersp() {
-        guides = []; guideDraft = nil
+        guides = []; guideDraft = nil; perspPoints = []
         guard let a = perspLayer else { perspCorners = nil; return }
         perspCorners = corners(a)
     }
@@ -22,7 +22,7 @@ extension EditorModel {
         let dx = p.x - l.cx, dy = p.y - l.cy
         let rx = dx * cos(a) - dy * sin(a), ry = dx * sin(a) + dy * cos(a)
         return CGPoint(x: rx / (l.scale * (l.flipX ? -1 : 1)) + s.width / 2,
-                       y: ry / (l.scale * (l.flipY ? -1 : 1)) + s.height / 2)
+                       y: ry / (l.scaleY * (l.flipY ? -1 : 1)) + s.height / 2)
     }
 
     /// The layer's pixels as shown (flips applied, rotation not); `graded` adds its colour settings.
@@ -73,7 +73,7 @@ extension EditorModel {
             showToast("変形できませんでした"); return
         }
         l.image = R.normalize(out)
-        l.lens = 0; l.rot = 0; l.flipX = false; l.flipY = false
+        l.lens = 0; l.rot = 0; l.flipX = false; l.flipY = false; l.stretch = 1
         l.cx = (minX + maxX) / 2; l.cy = (minY + maxY) / 2
         if perspFitCanvas {
             let W = Int(size.width * s), H = Int(size.height * s)
@@ -109,6 +109,14 @@ extension EditorModel {
         let same = guides.indices.filter { guides[$0].vertical == g.vertical }
         if same.count >= 2 { guides.remove(at: same[0]) }
         guides.append(g)
+    }
+
+    var pointsSummary: String {
+        switch perspPoints.count {
+        case 4: return "4 点：この四角が直角の長方形になるように、写真全体を補正します"
+        case 0: return "長方形にしたい所の四隅を、1 つずつクリックしてください"
+        default: return "\(perspPoints.count) / 4 点：残りの角をクリックしてください"
+        }
     }
 
     var guideSummary: String {
@@ -147,7 +155,59 @@ extension EditorModel {
         return CGPoint(x: r.x / r.z - g.minX, y: r.y / r.z - g.minY)
     }
 
-    private func guideSolve() -> (M: simd_double3x3, minX: Double, minY: Double, corners: [CGPoint], size: CGSize, crop: CGRect?)? {
+    private typealias Warp = (M: simd_double3x3, minX: Double, minY: Double, corners: [CGPoint], size: CGSize, crop: CGRect?)
+
+    /// The correction for the current mode: guide lines, or four points made into a rectangle.
+    private func guideSolve() -> Warp? {
+        perspMode == "points" ? pointsSolve() : linesSolve()
+    }
+
+    /// Four points → rectangle: a homography that puts the points on the corners of a right-angled
+    /// rectangle (sides from the averaged lengths), applied to the whole picture.
+    private func pointsSolve() -> Warp? {
+        guard let l = perspLayer, perspPoints.count == 4 else { return nil }
+        let s = R.size(l)
+        let cx = Double(s.width) / 2, cy = Double(s.height) / 2
+        let q = orderedQuad(perspPoints).map { p -> SIMD2<Double> in let t = toLayerPixels(l, p); return SIMD2(Double(t.x) - cx, Double(t.y) - cy) }
+        func d(_ a: SIMD2<Double>, _ b: SIMD2<Double>) -> Double { simd_length(a - b) }
+        let w = (d(q[0], q[1]) + d(q[3], q[2])) / 2, h = (d(q[0], q[3]) + d(q[1], q[2])) / 2
+        guard w > 2, h > 2 else { return nil }
+        let c = (q[0] + q[1] + q[2] + q[3]) / 4
+        let r = [SIMD2(c.x - w / 2, c.y - h / 2), SIMD2(c.x + w / 2, c.y - h / 2), SIMD2(c.x + w / 2, c.y + h / 2), SIMD2(c.x - w / 2, c.y + h / 2)]
+        guard let M = homography(from: q, to: r) else { return nil }
+        return finishWarp(M, cx: cx, cy: cy, size: s)
+    }
+
+    /// Sorts four points into top-left, top-right, bottom-right, bottom-left (y-down).
+    func orderedQuad(_ p: [CGPoint]) -> [CGPoint] {
+        let c = CGPoint(x: p.map(\.x).reduce(0, +) / 4, y: p.map(\.y).reduce(0, +) / 4)
+        var s = p.sorted { atan2($0.y - c.y, $0.x - c.x) < atan2($1.y - c.y, $1.x - c.x) }   // TL, TR, BR, BL order around the centre
+        if let i = s.indices.min(by: { s[$0].x + s[$0].y < s[$1].x + s[$1].y }) { s = Array(s[i...] + s[..<i]) }
+        return s
+    }
+
+    /// The projective map sending the four points `a` to `b` (h33 = 1), or nil if they are degenerate.
+    private func homography(from a: [SIMD2<Double>], to b: [SIMD2<Double>]) -> simd_double3x3? {
+        var A = [[Double]](repeating: [Double](repeating: 0, count: 9), count: 8)
+        for i in 0..<4 {
+            let (x, y, u, v) = (a[i].x, a[i].y, b[i].x, b[i].y)
+            A[2 * i] = [x, y, 1, 0, 0, 0, -u * x, -u * y, u]
+            A[2 * i + 1] = [0, 0, 0, x, y, 1, -v * x, -v * y, v]
+        }
+        // Gaussian elimination with partial pivoting
+        for col in 0..<8 {
+            guard let piv = (col..<8).max(by: { abs(A[$0][col]) < abs(A[$1][col]) }), abs(A[piv][col]) > 1e-12 else { return nil }
+            A.swapAt(col, piv)
+            for r in 0..<8 where r != col {
+                let f = A[r][col] / A[col][col]
+                if f != 0 { for k in col..<9 { A[r][k] -= f * A[col][k] } }
+            }
+        }
+        let h = (0..<8).map { A[$0][8] / A[$0][$0] }
+        return simd_double3x3(rows: [SIMD3(h[0], h[1], h[2]), SIMD3(h[3], h[4], h[5]), SIMD3(h[6], h[7], 1)])
+    }
+
+    private func linesSolve() -> Warp? {
         guard let l = perspLayer, !guides.isEmpty else { return nil }
         let s = R.size(l)
         let cx = Double(s.width) / 2, cy = Double(s.height) / 2
@@ -201,6 +261,18 @@ extension EditorModel {
         guard let o = apply(M, SIMD3(0, 0, 1)), let ex = apply(M, SIMD3(1, 0, 1)), let ey = apply(M, SIMD3(0, 1, 1)) else { return nil }
         let sx = 1 / max(simd_length(ex - o), 1e-9), sy = 1 / max(simd_length(ey - o), 1e-9)
         M = simd_double3x3(rows: [SIMD3(sx, 0, 0), SIMD3(0, sy, 0), SIMD3(0, 0, 1)]) * M
+        return finishWarp(M, cx: cx, cy: cy, size: s)
+    }
+
+    /// Applies `M` (centre-origin pixels) to the whole picture: crops the part that would stretch too far,
+    /// limits the size, and returns where the picture's corners go.
+    private func finishWarp(_ Min: simd_double3x3, cx: Double, cy: Double, size s: CGSize) -> Warp? {
+        var M = Min
+        func apply(_ M: simd_double3x3, _ p: SIMD3<Double>) -> SIMD2<Double>? {
+            let r = M * p
+            guard r.z > 1e-9 else { return nil }
+            return SIMD2(r.x / r.z, r.y / r.z)
+        }
         // Where the guides meet close to (or inside) the picture, the part near that point would stretch
         // without limit or fold over. Keep only the part where the projective weight w stays reasonable.
         let a = M[0][2], b = M[1][2], c = M[2][2]          // w = a·x + b·y + c (centre-origin pixels)
@@ -269,8 +341,12 @@ extension EditorModel {
     /// Applies the guided correction to the selected image layer.
     func applyGuides() {
         guard let i = activeIndex, layers[i].kind == .image else { showToast("画像レイヤーを選択してください"); return }
-        guard !guides.isEmpty else { showToast("まっすぐにしたい線を引いてください"); return }
-        guard let w = guideWarp() else { showToast("補正できませんでした（線の向きや位置を確かめてください）"); return }
+        if perspMode == "points" {
+            guard perspPoints.count == 4 else { showToast("長方形にしたい所の四隅を 4 点クリックしてください"); return }
+        } else {
+            guard !guides.isEmpty else { showToast("まっすぐにしたい線を引いてください"); return }
+        }
+        guard let w = guideWarp() else { showToast("補正できませんでした（点や線の位置を確かめてください）"); return }
         if commitTask != nil { commit() }
         var src = R.source(layers[i])
         if let c = w.crop {
@@ -286,7 +362,7 @@ extension EditorModel {
             let W = out.width, H = out.height
             let dx = Double(W) / 2 - centre.x, dy = Double(H) / 2 - centre.y
             layers = layers.map { var o = $0; o.cx += dx; o.cy += dy; return o }
-            l.cx = Double(W) / 2; l.cy = Double(H) / 2; l.scale = 1
+            l.cx = Double(W) / 2; l.cy = Double(H) / 2; l.scale = 1; l.stretch = 1
             layers[i] = l
             docW = W; docH = H; crop = nil; selection = nil
             fit()

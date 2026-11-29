@@ -78,6 +78,10 @@ struct Layer: Identifiable {
     var opacity = 1.0
     var blend = Blend.normal
     var cx = 0.0, cy = 0.0, scale = 1.0, rot = 0.0
+    /// Extra vertical scale: height is scaled by `scale × stretch` (1 = same as the width).
+    var stretch = 1.0
+    /// Vertical scale.
+    var scaleY: Double { scale * stretch }
     var flipX = false, flipY = false
     var filters = Filters()
     /// RawLab-style color (white balance, tone, 8-color HSL, look)

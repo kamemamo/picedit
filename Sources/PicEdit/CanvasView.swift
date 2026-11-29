@@ -26,6 +26,8 @@ private enum DragMode {
     case pan(start: CGPoint, offset0: CGPoint)
     case move(id: Int, p0: CGPoint, c0: CGPoint)
     case scale(id: Int, d0: CGFloat, s0: Double)
+    /// axis 0: width only, 1: height only
+    case stretch(id: Int, axis: Int, d0: CGFloat, sx0: Double, sy0: Double)
     case rot(id: Int, a0: CGFloat, r0: Double)
     case cropNew(anchor: CGPoint)
     case cropMove(p0: CGPoint, r0: CGRect)
@@ -33,6 +35,7 @@ private enum DragMode {
     case selMove(p0: CGPoint, r0: CGRect)
     case perspCorner(i: Int)
     case guideNew(a: CGPoint)
+    case pointMove(i: Int)
     case guideEnd(i: Int, end: Int)
     case perspMove(p0: CGPoint, c0: [CGPoint])
 }
@@ -162,6 +165,11 @@ final class CanvasNSView: NSView {
                 let r = CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)
                 ctx.fill(r); ctx.stroke(r)
             }
+            // edge handles: stretch width or height only
+            for p in edgeMids(q) {
+                let r = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
+                ctx.fill(r); ctx.stroke(r)
+            }
             let c = CGRect(x: rh.p.x - 6, y: rh.p.y - 6, width: 12, height: 12)
             ctx.fillEllipse(in: c); ctx.strokeEllipse(in: c)
         }
@@ -193,8 +201,10 @@ final class CanvasNSView: NSView {
         // perspective tool: straight grid over the canvas (to judge lens distortion), the quad, its grid, handles, loupe
         if m.tool == .perspective {
             // in guides mode the straight grid goes here; in corners mode it is drawn on top of the distorted picture
-            if m.showLensGrid && m.perspMode == "guides" { drawStraightGrid(ctx, docRect) }
-            if m.perspMode == "guides" {
+            if m.showLensGrid && m.perspMode != "corners" { drawStraightGrid(ctx, docRect) }
+            if m.perspMode == "points" {
+                drawPoints(ctx, m)
+            } else if m.perspMode == "guides" {
                 drawGuides(ctx, m)
             } else if let c = m.perspCorners, c.count == 4 {
                 let q = c.map(m.toView)
@@ -326,6 +336,34 @@ final class CanvasNSView: NSView {
         }
     }
 
+    private func drawPoints(_ ctx: CGContext, _ m: EditorModel) {
+        let col = CGColor(srgbRed: 1, green: 0.4, blue: 0.75, alpha: 1)
+        let pts = m.perspPoints
+        guard !pts.isEmpty else { return }
+        // connect in rectangle order once all four are placed, otherwise in clicking order
+        let ring = (pts.count == 4 ? m.orderedQuad(pts) : pts).map(m.toView)
+        ctx.saveGState()
+        if ring.count >= 2 {
+            let path = CGMutablePath(); path.addLines(between: ring); if ring.count == 4 { path.closeSubpath() }
+            ctx.addPath(path); ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.6)); ctx.setLineWidth(3.5); ctx.strokePath()
+            ctx.addPath(path); ctx.setStrokeColor(col); ctx.setLineWidth(1.5); ctx.strokePath()
+        }
+        for (i, p) in pts.map(m.toView).enumerated() {
+            let r = CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)
+            ctx.setFillColor(col); ctx.fillEllipse(in: r)
+            ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.8)); ctx.setLineWidth(1.2); ctx.strokeEllipse(in: r)
+            label("\(i + 1)", at: CGPoint(x: p.x + 9, y: p.y - 22))
+        }
+        ctx.restoreGState()
+        if case let .pointMove(i)? = drag?.mode, pts.indices.contains(i) {
+            drawLoupe(ctx, m, docPoint: pts[i], viewPoint: m.toView(pts[i]))
+        }
+    }
+
+    private func pointAt(_ m: EditorModel, _ sp: CGPoint) -> Int? {
+        m.perspPoints.map(m.toView).lastIndex { hypot($0.x - sp.x, $0.y - sp.y) < 10 }
+    }
+
     /// (guide index, 0 = start / 1 = end) of the guide end under `sp`.
     private func guideEndAt(_ m: EditorModel, _ sp: CGPoint) -> (Int, Int)? {
         for (i, g) in m.guides.enumerated().reversed() {
@@ -364,13 +402,25 @@ final class CanvasNSView: NSView {
         return (top, CGPoint(x: top.x + dx * 26, y: top.y + dy * 26))
     }
 
-    /// -1 = rotate handle, 0...3 = corner, nil = none
+    /// Middles of the top, right, bottom and left edges.
+    private func edgeMids(_ q: [CGPoint]) -> [CGPoint] {
+        (0..<4).map { CGPoint(x: (q[$0].x + q[($0 + 1) % 4].x) / 2, y: (q[$0].y + q[($0 + 1) % 4].y) / 2) }
+    }
+
+    /// -1 = rotate handle, 0...3 = corner, 4...7 = edge (top, right, bottom, left), nil = none
     private func handleAt(_ m: EditorModel, _ a: Layer, _ sp: CGPoint) -> Int? {
         let q = m.corners(a).map(m.toView)
         let rh = rotHandle(q).p
         if hypot(sp.x - rh.x, sp.y - rh.y) < 10 { return -1 }
         for (i, p) in q.enumerated() where abs(sp.x - p.x) < 9 && abs(sp.y - p.y) < 9 { return i }
+        for (i, p) in edgeMids(q).enumerated() where abs(sp.x - p.x) < 8 && abs(sp.y - p.y) < 8 { return 4 + i }
         return nil
+    }
+
+    /// Distance of `p` from the layer centre along its own x (0) or y (1) axis.
+    private func axisDistance(_ l: Layer, _ p: CGPoint, axis: Int) -> CGFloat {
+        let r = l.rot * .pi / 180, dx = p.x - l.cx, dy = p.y - l.cy
+        return abs(axis == 0 ? dx * cos(r) + dy * sin(r) : -dx * sin(r) + dy * cos(r))
     }
 
     private func cropCorners(_ r: CGRect) -> [CGPoint] {
@@ -400,7 +450,10 @@ final class CanvasNSView: NSView {
         case .move:
             if let a = m.active, let h = handleAt(m, a, sp) {
                 if h == -1 { drag = DragState(mode: .rot(id: a.id, a0: atan2(p.y - a.cy, p.x - a.cx), r0: a.rot)) }
-                else { drag = DragState(mode: .scale(id: a.id, d0: max(1, hypot(p.x - a.cx, p.y - a.cy)), s0: a.scale)) }
+                else if h >= 4 {
+                    let axis = (h == 5 || h == 7) ? 0 : 1   // right / left edges: width; top / bottom: height
+                    drag = DragState(mode: .stretch(id: a.id, axis: axis, d0: max(1, axisDistance(a, p, axis: axis)), sx0: a.scale, sy0: a.scaleY))
+                } else { drag = DragState(mode: .scale(id: a.id, d0: max(1, hypot(p.x - a.cx, p.y - a.cy)), s0: a.scale)) }
                 return
             }
             if let hit = m.topHit(p) {
@@ -425,6 +478,15 @@ final class CanvasNSView: NSView {
             } else {
                 m.selection = nil   // a click without dragging clears the selection
                 drag = DragState(mode: .selNew(anchor: m.clampDoc(p)))
+            }
+        case .perspective where m.perspMode == "points":
+            if m.perspLayer == nil, let hit = m.topHit(p), hit.kind == .image {
+                m.setActive(hit.id)
+            } else if let i = pointAt(m, sp) {
+                drag = DragState(mode: .pointMove(i: i))
+            } else if m.perspLayer != nil, m.perspPoints.count < 4 {
+                m.perspPoints.append(p)
+                drag = DragState(mode: .pointMove(i: m.perspPoints.count - 1))   // keep dragging to place it exactly
             }
         case .perspective where m.perspMode == "guides":
             if m.perspLayer == nil, let hit = m.topHit(p), hit.kind == .image {
@@ -476,6 +538,14 @@ final class CanvasNSView: NSView {
             if shift { if abs(p.x - p0.x) > abs(p.y - p0.y) { ny = c0.y } else { nx = c0.x } }
             m.mutate(id) { $0.cx = nx; $0.cy = ny }
             d.moved = true
+        case let .stretch(id, axis, d0, sx0, sy0):
+            m.mutate(id) { l in
+                let f = max(0.005, axisDistance(l, p, axis: axis) / d0)
+                // the other side keeps its size
+                if axis == 0 { l.scale = max(0.005, sx0 * f); l.stretch = sy0 / l.scale }
+                else { l.scale = sx0; l.stretch = max(0.005, sy0 * f) / sx0 }
+            }
+            d.moved = true
         case let .scale(id, d0, s0):
             m.mutate(id) { l in l.scale = max(0.005, s0 * hypot(p.x - l.cx, p.y - l.cy) / d0) }
             d.moved = true
@@ -499,6 +569,8 @@ final class CanvasNSView: NSView {
             m.selection = Selection(rect: r, ellipse: m.selectShape == .ellipse)
         case let .perspCorner(i):
             m.perspCorners?[i] = p
+        case let .pointMove(i):
+            if m.perspPoints.indices.contains(i) { m.perspPoints[i] = p }
         case let .guideNew(a):
             var b = p
             if shift {   // exactly vertical / horizontal on screen is not useful here; shift snaps to 15° steps instead
@@ -581,6 +653,8 @@ final class CanvasNSView: NSView {
             if let sp, cropHandleAt(m, sp) != nil { NSCursor.crosshair.set() }
             else if let sp, let c = m.crop, c.contains(m.toDoc(sp)) { NSCursor.openHand.set() }
             else { NSCursor.crosshair.set() }
+        case .perspective where m.perspMode == "points":
+            if let sp, pointAt(m, sp) != nil { NSCursor.openHand.set() } else { NSCursor.crosshair.set() }
         case .perspective where m.perspMode == "guides":
             if let sp, guideEndAt(m, sp) != nil { NSCursor.openHand.set() } else { NSCursor.crosshair.set() }
         case .perspective:
@@ -593,7 +667,8 @@ final class CanvasNSView: NSView {
             NSCursor.iBeam.set()
         default:
             if let sp, let a = m.active, let h = handleAt(m, a, sp) {
-                (h == -1 ? NSCursor.pointingHand : NSCursor.crosshair).set()
+                let c: NSCursor = h == -1 ? .pointingHand : h == 5 || h == 7 ? .resizeLeftRight : h >= 4 ? .resizeUpDown : .crosshair
+                c.set()
             } else {
                 NSCursor.arrow.set()
             }
@@ -611,15 +686,20 @@ final class CanvasNSView: NSView {
             return
         case 36, 76: // return
             if m.tool == .crop, m.crop != nil { m.cropCanvas() }
-            if m.tool == .perspective { m.perspMode == "guides" ? m.applyGuides() : m.applyDistort() }
+            if m.tool == .perspective { m.perspMode == "corners" ? m.applyDistort() : m.applyGuides() }
             return
         case 53: // escape
-            if m.tool == .perspective, m.perspMode == "guides", !m.guides.isEmpty { m.guides = [] }
+            if m.tool == .perspective, m.perspMode == "points", !m.perspPoints.isEmpty { m.perspPoints = [] }
+            else if m.tool == .perspective, m.perspMode == "guides", !m.guides.isEmpty { m.guides = [] }
             else if m.tool == .perspective, m.perspCorners != nil { m.resetPersp() }
             else if m.crop != nil { m.crop = nil } else if m.selection != nil { m.deselect() } else { m.setActive(nil) }
             return
         case 51, 117: // delete: the last guide line, the selected area, or the layer
-            if m.tool == .perspective { if m.perspMode == "guides", !m.guides.isEmpty { m.guides.removeLast() }; return }
+            if m.tool == .perspective {
+                if m.perspMode == "points", !m.perspPoints.isEmpty { m.perspPoints.removeLast() }
+                if m.perspMode == "guides", !m.guides.isEmpty { m.guides.removeLast() }
+                return
+            }
             if m.selection != nil { m.eraseSelection() } else { m.deleteLayer() }
             return
         case 123, 124, 125, 126:
