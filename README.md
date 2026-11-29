@@ -42,7 +42,7 @@ Xcode（Swift 5.10 以降）が必要です。
 open build/PicEdit.app
 ```
 
-Intel Mac 用が必要なときは `UNIVERSAL=1 ./build.sh` で Apple シリコン / Intel 両対応のアプリを作れます。`scripts/release.sh` は署名・公証して配布用の zip を作るためのスクリプトです（Developer ID 証明書と `notarytool` の設定が必要です）。
+`scripts/release.sh` は署名・公証して配布用の zip を作るためのスクリプトです（Developer ID 証明書と `notarytool` の設定が必要です）。
 
 `index.html` は最初に作ったブラウザ版の試作で、Mac 版の新しい機能は入っていません。
 
