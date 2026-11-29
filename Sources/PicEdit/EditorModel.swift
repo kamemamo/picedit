@@ -13,10 +13,24 @@ final class EditorModel: ObservableObject {
     @Published var docH = 0 { didSet { contentVersion += 1 } }
     @Published var bg: RGBA? = nil { didSet { contentVersion += 1 } }
     @Published var layers: [Layer] = [] { didSet { contentVersion += 1 } }
-    @Published var activeId: Int?
+    @Published var activeId: Int? { didSet { if tool == .perspective, activeId != oldValue { resetPersp() } } }
 
     // editor
-    @Published var tool: Tool = .move { didSet { if tool != .crop, crop != nil { crop = nil } } }
+    @Published var tool: Tool = .move {
+        didSet {
+            if tool != .crop, crop != nil { crop = nil }
+            if tool == .perspective, oldValue != .perspective { resetPersp() }
+            if tool != .perspective { perspCorners = nil }
+        }
+    }
+    /// Perspective tool: the four corners (document coordinates: top-left, top-right, bottom-right, bottom-left).
+    @Published var perspCorners: [CGPoint]?
+    /// "auto", "1024", "2048", "4096" or "custom"
+    @Published var perspSize = "auto"
+    @Published var perspW = 1024.0
+    @Published var perspH = 1024.0
+    @Published var perspFitCanvas = true
+    @Published var showLensGrid = true
     @Published var crop: CGRect?
     /// Area chosen with the selection tool (document pixels).
     @Published var selection: Selection?
@@ -253,8 +267,12 @@ final class EditorModel: ObservableObject {
         commit()
     }
 
+    /// Turns the layer into plain pixels: text is drawn, and lens correction is baked into image layers.
     func rasterize(_ l: inout Layer) {
-        guard l.kind != .image else { return }
+        if l.kind == .image {
+            if l.lens != 0 { l.image = R.source(l); l.lens = 0 }
+            return
+        }
         l.image = R.source(l)
         l.kind = .image
     }

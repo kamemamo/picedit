@@ -135,16 +135,70 @@ struct PropsPanel: View {
                     CropSection()
                 } else if m.tool == .select {
                     SelectSection()
+                } else if m.tool == .perspective {
+                    PerspectiveSection()
                 } else if let a = m.active {
                     LayerSections(kind: a.kind).id(a.id)
                 } else {
                     Hint("キャンバス上のレイヤーをクリックすると、位置・サイズ・色調などを編集できます。")
                 }
                 if m.hasDoc {
-                    let open = m.active == nil && m.tool != .crop && m.tool != .select
+                    let open = m.active == nil && m.tool != .crop && m.tool != .select && m.tool != .perspective
                     CanvasSection(open: open).id(open)
                 }
             }
+        }
+    }
+}
+
+struct PerspectiveSection: View {
+    @EnvironmentObject var m: EditorModel
+    private let sizes: [(String, String)] = [
+        ("auto", "自動（四隅の形から）"), ("1024", "正方形 1024"), ("2048", "正方形 2048"), ("4096", "正方形 4096"), ("custom", "幅と高さを指定"),
+    ]
+
+    var body: some View {
+        if let a = m.perspLayer {
+            PanelSection("1. レンズのゆがみ") {
+                SliderRow("ゆがみ", m.lb(\.lens), -100...100)
+                HStack {
+                    Text("＋ たる型を直す ／ − 糸巻き型を直す").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("リセット") { m.lb(\.lens).wrappedValue = 0 }.controlSize(.small).disabled(a.lens == 0)
+                }
+                Toggle("まっすぐなグリッドを表示", isOn: $m.showLensGrid).controlSize(.small)
+                Text("建物の縦線・横線がグリッドと平行になるように合わせます。").font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            PanelSection("2. パース補正") {
+                Text("4 つの丸いハンドルを、壁や窓などの四隅にドラッグして合わせます。ドラッグ中は拡大鏡が出ます。囲みの中をドラッグすると全体を動かせます。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Row("仕上がり") {
+                    Picker("", selection: Binding(get: { m.perspSize }, set: { v in
+                        if v == "custom", m.perspSize != "custom" {
+                            let s = m.perspAutoSize; m.perspW = s.width; m.perspH = s.height
+                        }
+                        m.perspSize = v
+                    })) { ForEach(sizes, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden()
+                }
+                if m.perspSize == "custom" {
+                    Grid(horizontalSpacing: 8) {
+                        GridRow { NumField("幅", $m.perspW); NumField("高", $m.perspH) }
+                    }
+                }
+                let size = m.perspOutputSize
+                Text("仕上がりサイズ：\(Int(size.width)) × \(Int(size.height)) px").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                Toggle("キャンバスを結果に合わせる", isOn: $m.perspFitCanvas).controlSize(.small)
+                HStack {
+                    Button("四隅をリセット (Esc)") { m.resetPersp() }.controlSize(.small)
+                    Spacer()
+                }
+                WideButton("補正を適用 (Return)", prominent: true) { m.applyPerspective() }
+                Text("建物の 2 つの面は 1 回では直せません。面ごとにレイヤーを複製して補正してください。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Hint("パース補正する画像レイヤーを選択してください（キャンバス上の画像をクリック）。")
         }
     }
 }

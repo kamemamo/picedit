@@ -31,6 +31,8 @@ private enum DragMode {
     case cropMove(p0: CGPoint, r0: CGRect)
     case selNew(anchor: CGPoint)
     case selMove(p0: CGPoint, r0: CGRect)
+    case perspCorner(i: Int)
+    case perspMove(p0: CGPoint, c0: [CGPoint])
 }
 
 private struct DragState {
@@ -140,7 +142,7 @@ final class CanvasNSView: NSView {
         }
 
         // selected layer's box
-        if m.tool != .crop && m.tool != .select, let a = m.active {
+        if m.tool != .crop && m.tool != .select && m.tool != .perspective, let a = m.active {
             let q = m.corners(a).map(m.toView)
             ctx.setStrokeColor(accent); ctx.setLineWidth(1.5)
             ctx.addLines(between: q); ctx.closePath(); ctx.strokePath()
@@ -179,6 +181,48 @@ final class CanvasNSView: NSView {
             }
         }
 
+        // perspective tool: straight grid over the canvas (to judge lens distortion), the quad, its grid, handles, loupe
+        if m.tool == .perspective {
+            if m.showLensGrid {
+                ctx.saveGState()
+                ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.22)); ctx.setLineWidth(1)
+                let n: CGFloat = 12
+                let step = max(docRect.width, docRect.height) / n
+                var x = docRect.minX + step
+                while x < docRect.maxX - 0.5 { ctx.move(to: CGPoint(x: round(x) + 0.5, y: docRect.minY)); ctx.addLine(to: CGPoint(x: round(x) + 0.5, y: docRect.maxY)); x += step }
+                var y = docRect.minY + step
+                while y < docRect.maxY - 0.5 { ctx.move(to: CGPoint(x: docRect.minX, y: round(y) + 0.5)); ctx.addLine(to: CGPoint(x: docRect.maxX, y: round(y) + 0.5)); y += step }
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+            if let c = m.perspCorners, c.count == 4 {
+                let q = c.map(m.toView)
+                func lerp(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint { CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t) }
+                ctx.saveGState()
+                // dim what will be cut away
+                ctx.setFillColor(CGColor(gray: 0, alpha: 0.35))
+                ctx.addRect(bounds); ctx.addLines(between: q); ctx.closePath(); ctx.fillPath(using: .evenOdd)
+                // grid inside the quad
+                ctx.setStrokeColor(CGColor(srgbRed: 1, green: 0.85, blue: 0.3, alpha: 0.55)); ctx.setLineWidth(1)
+                let n = 6
+                for k in 1..<n {
+                    let t = CGFloat(k) / CGFloat(n)
+                    ctx.move(to: lerp(q[0], q[1], t)); ctx.addLine(to: lerp(q[3], q[2], t))
+                    ctx.move(to: lerp(q[0], q[3], t)); ctx.addLine(to: lerp(q[1], q[2], t))
+                }
+                ctx.strokePath()
+                ctx.setStrokeColor(CGColor(srgbRed: 1, green: 0.85, blue: 0.3, alpha: 1)); ctx.setLineWidth(1.5)
+                ctx.addLines(between: q); ctx.closePath(); ctx.strokePath()
+                for p in q {
+                    let r = CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)
+                    ctx.setFillColor(CGColor(gray: 1, alpha: 0.9)); ctx.fillEllipse(in: r)
+                    ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.8)); ctx.setLineWidth(1.5); ctx.strokeEllipse(in: r)
+                }
+                ctx.restoreGState()
+                if case let .perspCorner(i) = drag?.mode { drawLoupe(ctx, m, docPoint: c[i], viewPoint: q[i]) }
+            }
+        }
+
         // selection (marching ants)
         if let s = m.selection {
             var t = CGAffineTransform(translationX: m.offset.x, y: m.offset.y).scaledBy(x: z, y: z)
@@ -199,6 +243,48 @@ final class CanvasNSView: NSView {
         var status = "\(m.docW) × \(m.docH) px"
         if let mp = mouse { let p = m.toDoc(mp); status = "\(Int(p.x.rounded())), \(Int(p.y.rounded())) px  ·  " + status }
         label(status, at: CGPoint(x: 10, y: bounds.height - 28), dim: true)
+    }
+
+    /// Magnified view (4× the current zoom) around a corner being dragged, so it can be placed exactly.
+    private func drawLoupe(_ ctx: CGContext, _ m: EditorModel, docPoint p: CGPoint, viewPoint vp: CGPoint) {
+        guard let img = composite(m) else { return }
+        let size: CGFloat = 150, mag: CGFloat = 4
+        let k = CGFloat(img.width) / CGFloat(max(1, m.docW))     // composite pixels per document pixel
+        let half = size / 2 / (m.zoom * mag)                     // document pixels shown each side
+        var loupe = CGRect(x: vp.x - size - 30, y: vp.y - size - 30, width: size, height: size)
+        if loupe.minX < 8 { loupe.origin.x = vp.x + 30 }
+        if loupe.minY < 8 { loupe.origin.y = vp.y + 30 }
+        ctx.saveGState()
+        ctx.addEllipse(in: loupe); ctx.clip()
+        ctx.setFillColor(NSColor(white: 0.165, alpha: 1).cgColor); ctx.fill(loupe)
+        // the part of the canvas around p, clipped to the canvas
+        let want = CGRect(x: (p.x - half) * k, y: (p.y - half) * k, width: half * 2 * k, height: half * 2 * k)
+        let have = want.intersection(CGRect(x: 0, y: 0, width: img.width, height: img.height)).integral
+        if !have.isNull, have.width >= 1, have.height >= 1, let sub = img.cropping(to: have) {
+            let s = size / want.width
+            let r = CGRect(x: loupe.minX + (have.minX - want.minX) * s, y: loupe.minY + (have.minY - want.minY) * s,
+                           width: have.width * s, height: have.height * s)
+            ctx.interpolationQuality = .none
+            Renderer.drawUpright(ctx, sub, r)
+        }
+        // crosshair
+        ctx.setStrokeColor(CGColor(srgbRed: 1, green: 0.85, blue: 0.3, alpha: 1)); ctx.setLineWidth(1)
+        ctx.move(to: CGPoint(x: loupe.midX, y: loupe.minY)); ctx.addLine(to: CGPoint(x: loupe.midX, y: loupe.maxY))
+        ctx.move(to: CGPoint(x: loupe.minX, y: loupe.midY)); ctx.addLine(to: CGPoint(x: loupe.maxX, y: loupe.midY))
+        ctx.strokePath()
+        ctx.restoreGState()
+        ctx.setStrokeColor(.white); ctx.setLineWidth(2); ctx.strokeEllipse(in: loupe)
+    }
+
+    private func perspHandleAt(_ m: EditorModel, _ sp: CGPoint) -> Int? {
+        guard let c = m.perspCorners else { return nil }
+        return c.map(m.toView).firstIndex { hypot($0.x - sp.x, $0.y - sp.y) < 12 }
+    }
+
+    private func perspContains(_ m: EditorModel, _ p: CGPoint) -> Bool {
+        guard let c = m.perspCorners, c.count == 4 else { return false }
+        let path = CGMutablePath(); path.addLines(between: c); path.closeSubpath()
+        return path.contains(p)
     }
 
     private func label(_ s: String, at p: CGPoint, dim: Bool = false) {
@@ -281,6 +367,14 @@ final class CanvasNSView: NSView {
                 m.selection = nil   // a click without dragging clears the selection
                 drag = DragState(mode: .selNew(anchor: m.clampDoc(p)))
             }
+        case .perspective:
+            if let i = perspHandleAt(m, sp) {
+                drag = DragState(mode: .perspCorner(i: i))
+            } else if perspContains(m, p), let c = m.perspCorners {
+                drag = DragState(mode: .perspMove(p0: p, c0: c))
+            } else if let hit = m.topHit(p), hit.kind == .image, hit.id != m.activeId {
+                m.setActive(hit.id)   // switch to the clicked picture
+            }
         case .text:
             if let hit = m.topHit(p), hit.kind == .text {
                 m.setActive(hit.id)
@@ -335,6 +429,10 @@ final class CanvasNSView: NSView {
             }
             let r = CGRect(x: min(anchor.x, anchor.x + w), y: min(anchor.y, anchor.y + h), width: abs(w), height: abs(h))
             m.selection = Selection(rect: r, ellipse: m.selectShape == .ellipse)
+        case let .perspCorner(i):
+            m.perspCorners?[i] = p
+        case let .perspMove(p0, c0):
+            m.perspCorners = c0.map { CGPoint(x: $0.x + p.x - p0.x, y: $0.y + p.y - p0.y) }
         case let .selMove(p0, r0):
             m.selection?.rect.origin = CGPoint(x: r0.minX + p.x - p0.x, y: r0.minY + p.y - p0.y)
         case let .cropMove(p0, r0):
@@ -403,6 +501,10 @@ final class CanvasNSView: NSView {
             if let sp, cropHandleAt(m, sp) != nil { NSCursor.crosshair.set() }
             else if let sp, let c = m.crop, c.contains(m.toDoc(sp)) { NSCursor.openHand.set() }
             else { NSCursor.crosshair.set() }
+        case .perspective:
+            if let sp, perspHandleAt(m, sp) != nil { NSCursor.crosshair.set() }
+            else if let sp, perspContains(m, m.toDoc(sp)) { NSCursor.openHand.set() }
+            else { NSCursor.arrow.set() }
         case .select:
             if let sp, let s = m.selection, s.path.contains(m.toDoc(sp)) { NSCursor.openHand.set() } else { NSCursor.crosshair.set() }
         case .text:
@@ -427,9 +529,11 @@ final class CanvasNSView: NSView {
             return
         case 36, 76: // return
             if m.tool == .crop, m.crop != nil { m.cropCanvas() }
+            if m.tool == .perspective, m.perspCorners != nil { m.applyPerspective() }
             return
         case 53: // escape
-            if m.crop != nil { m.crop = nil } else if m.selection != nil { m.deselect() } else { m.setActive(nil) }
+            if m.tool == .perspective, m.perspCorners != nil { m.resetPersp() }
+            else if m.crop != nil { m.crop = nil } else if m.selection != nil { m.deselect() } else { m.setActive(nil) }
             return
         case 51, 117: // delete: the selected area if there is one, otherwise the layer
             if m.selection != nil { m.eraseSelection() } else { m.deleteLayer() }

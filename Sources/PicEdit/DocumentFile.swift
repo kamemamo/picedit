@@ -114,7 +114,7 @@ extension PicEditFile {
 
 extension Layer: Codable {
     enum CodingKeys: String, CodingKey {
-        case id, kind, name, visible, opacity, blend, cx, cy, scale, rot, flipX, flipY, filters, grade
+        case id, kind, name, visible, opacity, blend, cx, cy, scale, rot, flipX, flipY, filters, grade, lens
         case text, fontFamily, size, color, bold, italic, align, vertical, lineHeight, letter
         case strokeColor, strokeW, shadow, bgOn, bgColor, autoName
     }
@@ -136,6 +136,7 @@ extension Layer: Codable {
         flipY = try v(.flipY) ?? flipY
         filters = try v(.filters) ?? filters
         grade = try v(.grade) ?? grade
+        lens = try v(.lens) ?? lens
         text = try v(.text) ?? text
         fontFamily = try v(.fontFamily) ?? fontFamily
         size = try v(.size) ?? size
@@ -161,6 +162,7 @@ extension Layer: Codable {
         try c.encode(cx, forKey: .cx); try c.encode(cy, forKey: .cy); try c.encode(scale, forKey: .scale); try c.encode(rot, forKey: .rot)
         try c.encode(flipX, forKey: .flipX); try c.encode(flipY, forKey: .flipY); try c.encode(filters, forKey: .filters)
         if !grade.isIdentity || grade.lookID != nil { try c.encode(grade, forKey: .grade) }
+        if lens != 0 { try c.encode(lens, forKey: .lens) }
         if kind == .text {
             try c.encode(text, forKey: .text); try c.encode(fontFamily, forKey: .fontFamily); try c.encode(size, forKey: .size)
             try c.encode(color, forKey: .color); try c.encode(bold, forKey: .bold); try c.encode(italic, forKey: .italic)

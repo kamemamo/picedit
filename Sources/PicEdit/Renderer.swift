@@ -18,6 +18,44 @@ final class Renderer {
     private var filterCache: [Int: (src: ObjectIdentifier, f: Filters, img: CGImage)] = [:]
     private var thumbCache: [Int: (key: String, img: CGImage)] = [:]
     private var smallCache: [Int: (src: ObjectIdentifier, img: CGImage)] = [:]
+    private var lensCache: [Int: (src: ObjectIdentifier, k: Double, img: CGImage)] = [:]
+
+    /// Radial (Brown–Conrady, first term) un-distortion: each output pixel samples the source
+    /// at c + d·(1 + k·r²), r measured against the half diagonal.
+    private static let lensKernel = CIWarpKernel(source:
+        "kernel vec2 lens(vec2 c, float k, float rn) { vec2 d = destCoord() - c; float r2 = dot(d, d) / (rn * rn); return c + d * (1.0 + k * r2); }")
+
+    /// `img` with lens distortion corrected; `amount` is the layer's -100…100 setting.
+    func lensCorrected(_ img: CGImage, amount: Double, id: Int) -> CGImage {
+        guard amount != 0, let kernel = Self.lensKernel else { return img }
+        let sid = ObjectIdentifier(img)
+        if let c = lensCache[id], c.src == sid, c.k == amount { return c.img }
+        let input = CIImage(cgImage: img)
+        let ext = input.extent
+        let k = -amount / 100 * 0.35
+        let out = kernel.apply(extent: ext, roiCallback: { _, _ in ext }, image: input,
+                               arguments: [CIVector(x: ext.midX, y: ext.midY), k, hypot(ext.width, ext.height) / 2])
+        guard let out, let cg = ci.createCGImage(out, from: ext, format: .RGBA8, colorSpace: cs) else { return img }
+        lensCache[id] = (sid, amount, cg)
+        return cg
+    }
+
+    /// Maps the quad `q` (image pixels, y-down: top-left, top-right, bottom-right, bottom-left)
+    /// of `img` onto a `size` rectangle.
+    func rectify(_ img: CGImage, quad q: [CGPoint], size: CGSize) -> CGImage? {
+        let h = CGFloat(img.height)
+        func v(_ p: CGPoint) -> CIVector { CIVector(x: p.x, y: h - p.y) }   // Core Image is y-up
+        let out = CIImage(cgImage: img).applyingFilter("CIPerspectiveCorrection", parameters: [
+            "inputTopLeft": v(q[0]), "inputTopRight": v(q[1]), "inputBottomRight": v(q[2]), "inputBottomLeft": v(q[3]),
+        ])
+        guard out.extent.width >= 1, out.extent.height >= 1,
+              let flat = ci.createCGImage(out, from: out.extent, format: .RGBA8, colorSpace: cs) else { return nil }
+        let W = max(1, Int(size.width.rounded())), H = max(1, Int(size.height.rounded()))
+        let ctx = context(W, H)
+        ctx.interpolationQuality = .high
+        ctx.draw(flat, in: CGRect(x: 0, y: 0, width: W, height: H))
+        return ctx.makeImage()
+    }
 
     /// A copy of `img` no larger than 256 px, for thumbnails.
     func small(_ img: CGImage, id: Int) -> CGImage {
@@ -70,7 +108,8 @@ final class Renderer {
     func source(_ l: Layer) -> CGImage {
         switch l.kind {
         case .image:
-            return l.image ?? context(1, 1).makeImage()!
+            guard let img = l.image else { return context(1, 1).makeImage()! }
+            return l.lens == 0 ? img : lensCorrected(img, amount: l.lens, id: l.id)
         case .text:
             let key = l.textKey
             if let c = textCache[l.id], c.key == key { return c.img }
