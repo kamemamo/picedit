@@ -37,6 +37,8 @@ final class EditorModel: ObservableObject {
     @Published var perspCorners: [CGPoint]?
     @Published var perspFitCanvas = true
     @Published var showLensGrid = true
+    /// Cropping the canvas keeps the parts of pictures that end up outside it (normally they are cut off).
+    @Published var cropKeepsOutside = false
     /// Transform panel: changing the width or height keeps the other in proportion.
     @Published var lockAspect = true
 
@@ -426,6 +428,8 @@ final class EditorModel: ObservableObject {
 
     func cropCanvas() {
         guard let r = cropInt else { return }
+        if commitTask != nil { commit() }
+        if !cropKeepsOutside { discardOutside(r) }
         layers = layers.map { var l = $0; l.cx -= r.minX; l.cy -= r.minY; return l }
         docW = Int(r.width); docH = Int(r.height); crop = nil; selection = nil
         offset.x += r.minX * zoom; offset.y += r.minY * zoom   // what remains stays where it was on screen
@@ -465,10 +469,37 @@ final class EditorModel: ObservableObject {
         guard let img = R.composite(layers: layers, bg: nil, w: docW, h: docH, scale: 1),
               let r = R.opaqueBounds(img) else { showToast("見えている部分がありません"); return }
         guard r.width < CGFloat(docW) || r.height < CGFloat(docH) else { showToast("トリミングする透明部分はありません"); return }
+        if !cropKeepsOutside { discardOutside(r) }
         layers = layers.map { var l = $0; l.cx -= r.minX; l.cy -= r.minY; return l }
         docW = Int(r.width); docH = Int(r.height); crop = nil; selection = nil
         offset.x += r.minX * zoom; offset.y += r.minY * zoom   // what remains stays where it was on screen
         commit(); showToast("透明部分をトリミングしました（\(docW)×\(docH)）")
+    }
+
+    /// Cuts away the pixels of picture layers that fall outside the document rect `r` (the new canvas),
+    /// at the pictures' own resolution. Pictures entirely outside are removed. Rotated pictures and text
+    /// layers are left as they are.
+    private func discardOutside(_ r: CGRect) {
+        var keep: [Layer] = []
+        for var l in layers {
+            guard l.kind == .image, l.image != nil, normDeg(l.rot).truncatingRemainder(dividingBy: 360) == 0 else { keep.append(l); continue }
+            rasterize(&l)   // bakes lens correction, so the pixels match what is shown
+            guard let img = l.image else { keep.append(l); continue }
+            let w = CGFloat(img.width), h = CGFloat(img.height)
+            let a = toLayerPixels(l, CGPoint(x: r.minX, y: r.minY)), b = toLayerPixels(l, CGPoint(x: r.maxX, y: r.maxY))
+            let px = CGRect(x: floor(min(a.x, b.x)), y: floor(min(a.y, b.y)),
+                            width: ceil(max(a.x, b.x)) - floor(min(a.x, b.x)), height: ceil(max(a.y, b.y)) - floor(min(a.y, b.y)))
+                .intersection(CGRect(x: 0, y: 0, width: w, height: h))
+            if px.isNull || px.width < 1 || px.height < 1 { continue }          // nothing left on the canvas
+            if px.width >= w && px.height >= h { keep.append(l); continue }       // already inside
+            guard let cut = img.cropping(to: px) else { keep.append(l); continue }
+            l.cx += (px.midX - w / 2) * l.scale * (l.flipX ? -1 : 1)
+            l.cy += (px.midY - h / 2) * l.scaleY * (l.flipY ? -1 : 1)
+            l.image = R.normalize(cut)
+            keep.append(l)
+        }
+        layers = keep
+        if let id = activeId, !layers.contains(where: { $0.id == id }) { activeId = layers.last?.id }
     }
 
     /// Cuts the active image layer's transparent edges, keeping it where it is on the canvas.

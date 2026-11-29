@@ -340,6 +340,8 @@ struct CropSection: View {
             }
             Text("キャンバス全体").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 4)
             WideButton("✂︎ キャンバスをトリミング (Return)", prominent: true) { m.cropCanvas() }.disabled(m.crop == nil)
+            Toggle("はみ出した画像を残す", isOn: $m.cropKeepsOutside).controlSize(.small)
+                .help("オフ：トリミングすると、キャンバスの外に出た画像の部分は捨てます。オン：あとで動かせるように残します。")
             WideButton("透明部分をトリミング") { m.trimTransparentCanvas() }.disabled(!m.hasDoc)
                 .help("レイヤーが何もない周りの部分を切り落とします（背景色は無視）")
             Text("選択中のレイヤー：\(m.active?.name ?? "なし")").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 4)

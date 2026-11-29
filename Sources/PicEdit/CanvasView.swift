@@ -25,9 +25,10 @@ struct CanvasView: NSViewRepresentable {
 private enum DragMode {
     case pan(start: CGPoint, offset0: CGPoint)
     case move(id: Int, p0: CGPoint, c0: CGPoint)
-    case scale(id: Int, d0: CGFloat, s0: Double)
-    /// axis 0: width only, 1: height only
-    case stretch(id: Int, axis: Int, d0: CGFloat, sx0: Double, sy0: Double)
+    /// corner handle: `grab0` is where it started, `anchor` the opposite corner, `c0` the centre
+    case scale(id: Int, grab0: CGPoint, anchor: CGPoint, c0: CGPoint, s0: Double)
+    /// edge handle: width only (axis 0) or height only (1); `anchor` is the middle of the opposite edge
+    case stretch(id: Int, axis: Int, grab0: CGPoint, anchor: CGPoint, c0: CGPoint, sx0: Double, sy0: Double)
     case rot(id: Int, a0: CGFloat, r0: Double)
     case cropNew(anchor: CGPoint)
     case cropMove(p0: CGPoint, r0: CGRect)
@@ -417,12 +418,6 @@ final class CanvasNSView: NSView {
         return nil
     }
 
-    /// Distance of `p` from the layer centre along its own x (0) or y (1) axis.
-    private func axisDistance(_ l: Layer, _ p: CGPoint, axis: Int) -> CGFloat {
-        let r = l.rot * .pi / 180, dx = p.x - l.cx, dy = p.y - l.cy
-        return abs(axis == 0 ? dx * cos(r) + dy * sin(r) : -dx * sin(r) + dy * cos(r))
-    }
-
     private func cropCorners(_ r: CGRect) -> [CGPoint] {
         [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
     }
@@ -452,8 +447,13 @@ final class CanvasNSView: NSView {
                 if h == -1 { drag = DragState(mode: .rot(id: a.id, a0: atan2(p.y - a.cy, p.x - a.cx), r0: a.rot)) }
                 else if h >= 4 {
                     let axis = (h == 5 || h == 7) ? 0 : 1   // right / left edges: width; top / bottom: height
-                    drag = DragState(mode: .stretch(id: a.id, axis: axis, d0: max(1, axisDistance(a, p, axis: axis)), sx0: a.scale, sy0: a.scaleY))
-                } else { drag = DragState(mode: .scale(id: a.id, d0: max(1, hypot(p.x - a.cx, p.y - a.cy)), s0: a.scale)) }
+                    let mids = edgeMids(m.corners(a))
+                    drag = DragState(mode: .stretch(id: a.id, axis: axis, grab0: mids[h - 4], anchor: mids[(h - 4 + 2) % 4],
+                                                    c0: CGPoint(x: a.cx, y: a.cy), sx0: a.scale, sy0: a.scaleY))
+                } else {
+                    let q = m.corners(a)
+                    drag = DragState(mode: .scale(id: a.id, grab0: q[h], anchor: q[(h + 2) % 4], c0: CGPoint(x: a.cx, y: a.cy), s0: a.scale))
+                }
                 return
             }
             if let hit = m.topHit(p) {
@@ -538,16 +538,28 @@ final class CanvasNSView: NSView {
             if shift { if abs(p.x - p0.x) > abs(p.y - p0.y) { ny = c0.y } else { nx = c0.x } }
             m.mutate(id) { $0.cx = nx; $0.cy = ny }
             d.moved = true
-        case let .stretch(id, axis, d0, sx0, sy0):
+        case let .stretch(id, axis, grab0, anchor, c0, sx0, sy0):
+            // the opposite edge stays put; with ⌥ the centre does
+            let len0 = max(1, hypot(grab0.x - anchor.x, grab0.y - anchor.y))
+            let u = CGPoint(x: (grab0.x - anchor.x) / len0, y: (grab0.y - anchor.y) / len0)
+            let fromCentre = e.modifierFlags.contains(.option)
+            let len = fromCentre ? 2 * abs((p.x - c0.x) * u.x + (p.y - c0.y) * u.y)
+                                 : max(0, (p.x - anchor.x) * u.x + (p.y - anchor.y) * u.y)
+            let f = max(0.005, len / len0)
+            let centre = fromCentre ? c0 : CGPoint(x: anchor.x + u.x * len0 * f / 2, y: anchor.y + u.y * len0 * f / 2)
             m.mutate(id) { l in
-                let f = max(0.005, axisDistance(l, p, axis: axis) / d0)
-                // the other side keeps its size
                 if axis == 0 { l.scale = max(0.005, sx0 * f); l.stretch = sy0 / l.scale }
                 else { l.scale = sx0; l.stretch = max(0.005, sy0 * f) / sx0 }
+                l.cx = centre.x; l.cy = centre.y
             }
             d.moved = true
-        case let .scale(id, d0, s0):
-            m.mutate(id) { l in l.scale = max(0.005, s0 * hypot(p.x - l.cx, p.y - l.cy) / d0) }
+        case let .scale(id, grab0, anchor, c0, s0):
+            // the opposite corner stays put; with ⌥ the centre does
+            let fromCentre = e.modifierFlags.contains(.option)
+            let base = fromCentre ? c0 : anchor
+            let f = max(0.005, hypot(p.x - base.x, p.y - base.y) / max(1, hypot(grab0.x - base.x, grab0.y - base.y)))
+            let centre = fromCentre ? c0 : CGPoint(x: anchor.x + (grab0.x - anchor.x) * f / 2, y: anchor.y + (grab0.y - anchor.y) * f / 2)
+            m.mutate(id) { l in l.scale = max(0.005, s0 * f); l.cx = centre.x; l.cy = centre.y }
             d.moved = true
         case let .rot(id, a0, r0):
             m.mutate(id) { l in
