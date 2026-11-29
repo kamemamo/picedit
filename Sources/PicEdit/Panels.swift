@@ -188,6 +188,15 @@ struct PerspectiveSection: View {
                 }
                 let size = m.perspOutputSize
                 Text("仕上がりサイズ：\(Int(size.width)) × \(Int(size.height)) px").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                // live preview of the result, updated while the corners are dragged
+                if let p = m.perspPreview(box: CGSize(width: 536, height: 440)) {
+                    Image(decorative: p, scale: 2)
+                        .resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                        .background(CheckerBackground())
+                        .overlay(Rectangle().stroke(Color.white.opacity(0.25), lineWidth: 0.5))
+                        .frame(maxWidth: .infinity, maxHeight: 220)
+                        .help("補正後のプレビュー")
+                }
                 Toggle("キャンバスを結果に合わせる", isOn: $m.perspFitCanvas).controlSize(.small)
                 HStack {
                     Button("四隅をリセット (Esc)") { m.resetPersp() }.controlSize(.small)

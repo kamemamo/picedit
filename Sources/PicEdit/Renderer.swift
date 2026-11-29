@@ -19,6 +19,21 @@ final class Renderer {
     private var thumbCache: [Int: (key: String, img: CGImage)] = [:]
     private var smallCache: [Int: (src: ObjectIdentifier, img: CGImage)] = [:]
     private var lensCache: [Int: (src: ObjectIdentifier, k: Double, img: CGImage)] = [:]
+    private var proxyCache: [Int: (src: ObjectIdentifier, img: CGImage)] = [:]
+    var perspPreviewCache: (key: String, img: CGImage)?
+
+    /// A copy of `img` no larger than `maxSide`, for live previews.
+    func proxy(_ img: CGImage, id: Int, maxSide: CGFloat = 1200) -> CGImage {
+        let sid = ObjectIdentifier(img)
+        if let c = proxyCache[id], c.src == sid { return c.img }
+        let f = min(1, maxSide / CGFloat(max(img.width, img.height)))
+        guard f < 1 else { return img }
+        let ctx = context(Int(max(1, CGFloat(img.width) * f)), Int(max(1, CGFloat(img.height) * f)))
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
+        let out = ctx.makeImage()!
+        proxyCache[id] = (sid, out)
+        return out
+    }
 
     /// Radial (Brown–Conrady, first term) un-distortion: each output pixel samples the source
     /// at c + d·(1 + k·r²), r measured against the half diagonal.

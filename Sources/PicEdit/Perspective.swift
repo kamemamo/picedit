@@ -45,6 +45,23 @@ extension EditorModel {
         }
     }
 
+    /// Live preview of the corrected picture (with the layer's colour settings), fitted in `box` pixels.
+    func perspPreview(box: CGSize) -> CGImage? {
+        guard let l = perspLayer, let q = perspQuadPixels else { return nil }
+        let out = perspOutputSize
+        guard out.width >= 1, out.height >= 1 else { return nil }
+        let full = R.filtered(l)
+        let small = R.proxy(full, id: l.id)
+        let f = CGFloat(small.width) / CGFloat(full.width)
+        let k = min(box.width / out.width, box.height / out.height)
+        let size = CGSize(width: max(1, (out.width * k).rounded()), height: max(1, (out.height * k).rounded()))
+        let key = "\(ObjectIdentifier(small).hashValue)|\(q)|\(size)"
+        if let c = R.perspPreviewCache, c.key == key { return c.img }
+        guard let img = R.rectify(small, quad: q.map { CGPoint(x: $0.x * f, y: $0.y * f) }, size: size) else { return nil }
+        R.perspPreviewCache = (key, img)
+        return img
+    }
+
     /// Replaces the selected image layer with the corrected picture.
     func applyPerspective() {
         guard let i = activeIndex, layers[i].kind == .image, let q = perspQuadPixels, let corners = perspCorners else {

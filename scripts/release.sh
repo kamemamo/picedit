@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds a universal, Developer ID–signed and notarized PicEdit.app and zips it.
+# Builds an Apple silicon, Developer ID–signed and notarized PicEdit.app and zips it.
 # Usage: scripts/release.sh   (version comes from ./VERSION)
 # Needs: a "Developer ID Application" certificate and a notarytool keychain profile
 #        (create once with: xcrun notarytool store-credentials picedit-notary)
@@ -12,7 +12,8 @@ PROFILE="${NOTARY_PROFILE:-picedit-notary}"
 APP=build/PicEdit.app
 ZIP="build/PicEdit-$VERSION.zip"
 
-UNIVERSAL=1 ./build.sh
+./build.sh
+lipo -archs "$APP/Contents/MacOS/PicEdit" | grep -qx arm64 || { echo "expected an arm64-only build"; exit 1; }
 
 echo "== signing"
 codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
