@@ -233,6 +233,9 @@ final class CanvasNSView: NSView {
             }
         }
 
+        // privacy-mask candidates: red = will be hidden, dashed = not
+        if m.tool == .select, !m.maskCandidates.isEmpty { drawCandidates(ctx, m) }
+
         // selection (marching ants)
         if let s = m.selection {
             var t = CGAffineTransform(translationX: m.offset.x, y: m.offset.y).scaledBy(x: z, y: z)
@@ -253,6 +256,25 @@ final class CanvasNSView: NSView {
         var status = "\(m.docW) × \(m.docH) px"
         if let mp = mouse { let p = m.toDoc(mp); status = "\(Int(p.x.rounded())), \(Int(p.y.rounded())) px  ·  " + status }
         label(status, at: CGPoint(x: 10, y: bounds.height - 28), dim: true)
+    }
+
+    private func drawCandidates(_ ctx: CGContext, _ m: EditorModel) {
+        let red = CGColor(srgbRed: 1, green: 0.27, blue: 0.27, alpha: 1)
+        for c in m.maskCandidates {
+            let r = CGRect(origin: m.toView(c.rect.origin), size: CGSize(width: c.rect.width * m.zoom, height: c.rect.height * m.zoom))
+            ctx.saveGState()
+            if c.on {
+                ctx.setFillColor(red.copy(alpha: 0.28)!); ctx.fill(r)
+                ctx.setStrokeColor(red); ctx.setLineWidth(2); ctx.stroke(r)
+            } else {
+                ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.6)); ctx.setLineWidth(1); ctx.stroke(r)
+                ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.9)); ctx.setLineDash(phase: 0, lengths: [4, 3]); ctx.stroke(r)
+            }
+            ctx.restoreGState()
+            if c.on && (c.kind == .face || r.width > 60) {
+                label(c.label, at: CGPoint(x: r.minX, y: r.minY > 26 ? r.minY - 24 : r.maxY + 4))
+            }
+        }
     }
 
     /// Magnified view (4× the current zoom) around a corner being dragged, so it can be placed exactly.
@@ -614,7 +636,11 @@ final class CanvasNSView: NSView {
         case .pan: break
         case .cropNew, .cropMove:
             if let c = m.crop, c.width < 3 || c.height < 3 { m.crop = nil }
-        case .selNew, .selMove:
+        case let .selNew(anchor):
+            if let s = m.selection, s.rect.width < 2 || s.rect.height < 2 { m.selection = nil }
+            // a click (no drag) on a found face / text turns it on or off
+            if m.selection == nil, !m.maskCandidates.isEmpty { _ = m.toggleCandidate(at: anchor) }
+        case .selMove:
             if let s = m.selection, s.rect.width < 2 || s.rect.height < 2 { m.selection = nil }
         case .guideNew:
             if let g = m.guideDraft, hypot(g.b.x - g.a.x, g.b.y - g.a.y) * m.zoom >= 12 { m.addGuide(g) }

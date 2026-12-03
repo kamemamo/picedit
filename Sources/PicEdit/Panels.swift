@@ -135,6 +135,7 @@ struct PropsPanel: View {
                     CropSection()
                 } else if m.tool == .select {
                     SelectSection()
+                    MaskSection()
                 } else if m.tool == .perspective {
                     PerspectiveSection()
                 } else if let a = m.active {
@@ -301,6 +302,56 @@ struct SelectSection: View {
             WideButton("範囲内を消去（Delete）") { m.eraseSelection() }.disabled(m.selection == nil || m.active == nil)
             Text("範囲がないときは、コピー・切り取りはレイヤー全体が対象です。貼り付けは新しいレイヤーになり、PicEdit でコピーしたものは元の位置に置かれます。")
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct MaskSection: View {
+    @EnvironmentObject var m: EditorModel
+
+    private func note(_ s: String) -> some View {
+        Text(s).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    var body: some View {
+        PanelSection("個人情報のマスク") {
+            Row("隠し方") {
+                Picker("", selection: $m.maskStyle) { ForEach(MaskStyle.allCases) { Text($0.label).tag($0) } }
+                    .pickerStyle(.segmented).labelsHidden()
+            }
+            if m.maskStyle == .fill || m.textMaskStyle == .fill {
+                Row("塗りの色") { ColorPicker("", selection: Binding(get: { m.maskColor.color }, set: { m.maskColor = RGBA($0) }), supportsOpacity: false).labelsHidden(); Spacer() }
+            }
+            if m.maskStyle != .fill || m.textMaskStyle != .fill {
+                Row("粗さ") {
+                    Picker("", selection: $m.maskCoarse) { ForEach(MaskCoarse.allCases) { Text($0.label).tag($0) } }
+                        .pickerStyle(.segmented).labelsHidden()
+                }
+            }
+            WideButton("選択範囲をマスク", prominent: m.maskCandidates.isEmpty) { m.maskSelection() }.disabled(m.selection == nil)
+
+            Text("自動で探す").font(.system(size: 11, weight: .semibold)).padding(.top, 6)
+            ButtonGrid(items: [("顔を探す", { m.findCandidates(faces: true) }), ("文字を探す", { m.findCandidates(faces: false) })],
+                       disabled: m.maskDetecting)
+            if m.maskDetecting {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); note("探しています…") }
+            }
+            if !m.maskCandidates.isEmpty {
+                let on = m.maskCandidates.filter(\.on).count
+                note("候補 \(m.maskCandidates.count) か所のうち \(on) か所を隠します（赤い枠）。枠をクリックすると、隠す・隠さないが切り替わります。")
+                Row("文字は") {
+                    Picker("", selection: $m.textMaskStyle) { ForEach(MaskStyle.allCases) { Text($0.label).tag($0) } }
+                        .pickerStyle(.segmented).labelsHidden()
+                }
+                ButtonGrid(items: [("すべて選ぶ", { m.setAllCandidates(true) }), ("すべて外す", { m.setAllCandidates(false) })])
+                HStack(spacing: 6) {
+                    Button("候補を消す") { m.maskCandidates = [] }.controlSize(.small)
+                    Button { m.maskCandidatesNow() } label: { Text("まとめてマスク").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderedProminent).disabled(on == 0)
+                }
+            }
+            note("隠した所は画像そのものが書き換わり、書き出した画像や保存したファイルから元に戻すことはできません（⌘Z で取り消すことはできます）。下に重なった画像レイヤーも一緒に隠します。")
+            note("顔や文字はこの Mac の中で探します。画像がどこかに送られることはありません。見落としもあるので、最後は目で確かめてください。文字はモザイクやぼかしだと読み取られることがあるので、塗りつぶしがおすすめです。")
         }
     }
 }

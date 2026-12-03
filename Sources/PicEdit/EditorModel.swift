@@ -9,8 +9,8 @@ final class EditorModel: ObservableObject {
 
     // document
     @Published var hasDoc = false
-    @Published var docW = 0 { didSet { contentVersion += 1 } }
-    @Published var docH = 0 { didSet { contentVersion += 1 } }
+    @Published var docW = 0 { didSet { contentVersion += 1; if docW != oldValue { maskCandidates = [] } } }
+    @Published var docH = 0 { didSet { contentVersion += 1; if docH != oldValue { maskCandidates = [] } } }
     @Published var bg: RGBA? = nil { didSet { contentVersion += 1 } }
     @Published var layers: [Layer] = [] { didSet { contentVersion += 1 } }
     @Published var activeId: Int? { didSet { if tool == .perspective, activeId != oldValue { resetPersp() } } }
@@ -21,6 +21,7 @@ final class EditorModel: ObservableObject {
             if tool != .crop, crop != nil { crop = nil }
             if tool == .perspective, oldValue != .perspective { resetPersp() }
             if tool != .perspective { perspCorners = nil }
+            if tool != .select { maskCandidates = [] }
         }
     }
     /// Perspective tool mode: "points" (four points → rectangle), "guides" (lines) or "corners" (distort).
@@ -48,6 +49,14 @@ final class EditorModel: ObservableObject {
     @Published var selectShape: SelectShape = .rect {
         didSet { if selection != nil { selection?.ellipse = selectShape == .ellipse } }
     }
+    /// Privacy mask: how the selection / found faces are hidden, how coarse, and the fill colour.
+    @Published var maskStyle: MaskStyle = .mosaic
+    @Published var textMaskStyle: MaskStyle = .fill
+    @Published var maskCoarse: MaskCoarse = .normal
+    @Published var maskColor = RGBA.black
+    /// Faces and text found by "顔を探す" / "文字を探す" (document coordinates).
+    @Published var maskCandidates: [MaskCandidate] = []
+    @Published var maskDetecting = false
     @Published var cropAspect = "0"
     @Published var zoom: CGFloat = 1
     @Published var offset: CGPoint = .zero
