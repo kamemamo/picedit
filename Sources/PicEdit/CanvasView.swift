@@ -35,6 +35,9 @@ private enum DragMode {
     case selNew(anchor: CGPoint)
     case selMove(p0: CGPoint, r0: CGRect)
     case brush(last: CGPoint)
+    /// mask tool: a click on a person (or on something already picked); a drag draws a box to hide
+    case maskClick(anchor: CGPoint)
+    case maskRect(anchor: CGPoint)
     case perspCorner(i: Int)
     case guideNew(a: CGPoint)
     case pointMove(i: Int)
@@ -156,7 +159,7 @@ final class CanvasNSView: NSView {
         }
 
         // selected layer's box
-        if m.tool != .crop && m.tool != .select && m.tool != .perspective, let a = m.active {
+        if m.tool != .crop && m.tool != .select && m.tool != .mask && m.tool != .perspective, let a = m.active {
             let q = m.corners(a).map(m.toView)
             ctx.setStrokeColor(accent); ctx.setLineWidth(1.5)
             ctx.addLines(between: q); ctx.closePath(); ctx.strokePath()
@@ -235,8 +238,17 @@ final class CanvasNSView: NSView {
         }
 
         // privacy-mask candidates: red = will be hidden, dashed = not
-        if m.tool == .select, !m.maskCandidates.isEmpty { drawCandidates(ctx, m) }
-        if m.tool == .select, m.pickPeople, m.pickMode != .pick, let mp = mouse {
+        if m.tool == .mask, !m.maskCandidates.isEmpty { drawCandidates(ctx, m) }
+        if m.tool == .mask, let r0 = m.maskDraft {
+            let r = CGRect(origin: m.toView(r0.origin), size: CGSize(width: r0.width * z, height: r0.height * z))
+            ctx.saveGState()
+            ctx.setFillColor(CGColor(srgbRed: 1, green: 0.27, blue: 0.27, alpha: 0.2)); ctx.fill(r)
+            ctx.setLineWidth(1)
+            ctx.setStrokeColor(.black); ctx.stroke(r)
+            ctx.setStrokeColor(.white); ctx.setLineDash(phase: antsPhase, lengths: [5, 5]); ctx.stroke(r)
+            ctx.restoreGState()
+        }
+        if m.tool == .mask, m.pickMode.isBrush, let mp = mouse {
             let d = CGFloat(m.brushSize)
             let r = CGRect(x: mp.x - d / 2, y: mp.y - d / 2, width: d, height: d)
             ctx.saveGState()
@@ -512,9 +524,12 @@ final class CanvasNSView: NSView {
                 m.crop = CGRect(origin: q, size: .zero)
                 drag = DragState(mode: .cropNew(anchor: q))
             }
-        case .select where m.pickPeople && m.pickMode != .pick:
+        case .mask where m.pickMode.isBrush:
             m.beginBrush(at: p)
             drag = DragState(mode: .brush(last: p))
+        case .mask:
+            let q = m.clampDoc(p)
+            drag = DragState(mode: m.pickMode == .rect ? .maskRect(anchor: q) : .maskClick(anchor: q))
         case .select:
             if let s = m.selection, s.path.contains(p) {
                 drag = DragState(mode: .selMove(p0: p, r0: s.rect))
@@ -640,6 +655,11 @@ final class CanvasNSView: NSView {
         case let .brush(last):
             m.brush(from: last, to: p)
             d.mode = .brush(last: p)
+        case let .maskRect(anchor):
+            let q = m.clampDoc(p)
+            m.maskDraft = CGRect(x: min(anchor.x, q.x), y: min(anchor.y, q.y), width: abs(q.x - anchor.x), height: abs(q.y - anchor.y))
+        case .maskClick:
+            break
         case let .selMove(p0, r0):
             m.selection?.rect.origin = CGPoint(x: r0.minX + p.x - p0.x, y: r0.minY + p.y - p0.y)
         case let .cropMove(p0, r0):
@@ -660,13 +680,21 @@ final class CanvasNSView: NSView {
         case .pan: break
         case .cropNew, .cropMove:
             if let c = m.crop, c.width < 3 || c.height < 3 { m.crop = nil }
-        case let .selNew(anchor):
+        case .selNew:
             if let s = m.selection, s.rect.width < 2 || s.rect.height < 2 { m.selection = nil }
-            // a click (no drag) on a found face / text turns it on or off
-            // or, with "人を隠す" on, picks the person clicked
-            if m.selection == nil, !m.toggleCandidate(at: anchor), m.pickPeople { m.pickPerson(at: anchor) }
         case .brush:
             m.endBrush()
+        case let .maskClick(anchor):
+            // something already picked turns on or off; anywhere else, the person there is picked.
+            // The second click of a double click does nothing (it would turn off what the first one picked).
+            if e.clickCount > 1 { break }
+            if !m.toggleCandidate(at: anchor) {
+                if m.pickMode == .color { m.pickColor(at: anchor) } else { m.pickPerson(at: anchor) }
+            }
+        case let .maskRect(anchor):
+            let r = m.maskDraft
+            m.maskDraft = nil
+            if let r, r.width * m.zoom >= 4, r.height * m.zoom >= 4 { m.addArea(r) } else { _ = m.toggleCandidate(at: anchor) }
         case .selMove:
             if let s = m.selection, s.rect.width < 2 || s.rect.height < 2 { m.selection = nil }
         case .guideNew:
@@ -728,6 +756,8 @@ final class CanvasNSView: NSView {
             else { NSCursor.arrow.set() }
         case .select:
             if let sp, let s = m.selection, s.path.contains(m.toDoc(sp)) { NSCursor.openHand.set() } else { NSCursor.crosshair.set() }
+        case .mask:
+            if m.pickMode.isBrush { NSCursor.arrow.set() } else { NSCursor.crosshair.set() }
         case .text:
             NSCursor.iBeam.set()
         default:

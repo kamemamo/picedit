@@ -135,6 +135,7 @@ struct PropsPanel: View {
                     CropSection()
                 } else if m.tool == .select {
                     SelectSection()
+                } else if m.tool == .mask {
                     MaskSection()
                 } else if m.tool == .perspective {
                     PerspectiveSection()
@@ -144,7 +145,7 @@ struct PropsPanel: View {
                     Hint("キャンバス上のレイヤーをクリックすると、位置・サイズ・色調などを編集できます。")
                 }
                 if m.hasDoc {
-                    let open = m.active == nil && m.tool != .crop && m.tool != .select && m.tool != .perspective
+                    let open = m.active == nil && m.tool != .crop && m.tool != .select && m.tool != .mask && m.tool != .perspective
                     CanvasSection(open: open).id(open)
                 }
             }
@@ -313,65 +314,105 @@ struct MaskSection: View {
         Text(s).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
+    private var modeNote: String {
+        switch m.pickMode {
+        case .pick: "写真の中の人をクリックすると、その人の形で選びます。何人でも続けて選べます。"
+        case .rect: "ドラッグで囲んだ四角を選びます。看板や表札、画面などに。"
+        case .color: "クリックした所と同じ色の所を選びます。空や壁、服など。選びすぎたり足りなかったりしたら「似ている幅」を動かすと、最後に選んだ所が選び直されます。"
+        case .add: "なぞった所を足します。選びもれた髪や手、持ち物などに。"
+        case .erase: "なぞった所を外します。人と一緒に選ばれた机や隣の人などに。"
+        }
+    }
+
     var body: some View {
-        PanelSection("個人情報のマスク") {
-            Row("隠し方") {
+        let cands = m.maskCandidates
+        let on = cands.filter(\.on).count
+        let hasText = cands.contains { $0.kind == .text }
+        let usesFill = m.maskStyle == .fill || (hasText && m.textMaskStyle == .fill)
+        let usesCoarse = m.maskStyle != .fill || (hasText && m.textMaskStyle != .fill)
+
+        PanelSection("① 隠すものを選ぶ") {
+            Picker("", selection: $m.pickMode) {
+                ForEach(PickMode.allCases) { Label($0.label, systemImage: $0.symbol).help($0.help).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            Text(m.pickMode.help).font(.system(size: 12, weight: .medium))
+            if m.pickMode == .pick {
+                Row("選ぶ形") {
+                    Picker("", selection: $m.pickShape) { ForEach(PickShape.allCases) { Text($0.label).tag($0) } }
+                        .pickerStyle(.segmented).labelsHidden()
+                }
+            } else if m.pickMode == .color {
+                SliderRow("似ている幅", $m.colorTolerance, 0...100)
+                Row("選ぶ所") {
+                    Picker("", selection: $m.colorContiguous) {
+                        Text("つながった所").tag(true)
+                        Text("写真全体").tag(false)
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+                }
+            } else if m.pickMode.isBrush {
+                SliderRow("ブラシ", $m.brushSize, 4...300)
+            }
+            note(modeNote)
+            WideButton("写真の中の文字を探す") { m.findText() }.disabled(m.maskDetecting)
+            if m.maskDetecting {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); note("探しています…") }
+            }
+        }
+
+        PanelSection("② 選んだもの") {
+            if cands.isEmpty {
+                note("まだ何も選んでいません。①の方法で、隠したい人や場所を選んでください。")
+            } else {
+                let kinds: [(MaskCandidate.Kind, String)] = [(.person, "人"), (.area, "四角"), (.color, "色"), (.text, "文字")]
+                let parts = kinds.compactMap { k, name -> String? in
+                    let n = cands.filter { $0.kind == k && !$0.brush }.count
+                    return n > 0 ? "\(name) \(n)" : nil
+                }
+                Text(parts.isEmpty ? "ブラシで塗った所" : parts.joined(separator: "・") + " か所")
+                    .font(.system(size: 12, weight: .medium))
+                note("赤い所を隠します。選んだものをもう一度クリックすると、隠す・隠さないが切り替わります（点線は隠さない）。")
+                ButtonGrid(items: [("すべて選ぶ", { m.setAllCandidates(true) }), ("すべて外す", { m.setAllCandidates(false) })])
+            }
+            HStack(spacing: 6) {
+                Button("ひとつ戻す") { m.undoCandidates() }.disabled(m.candidateUndo.isEmpty)
+                Button("選び直す（全部消す）") { m.clearCandidates() }.disabled(cands.isEmpty)
+            }
+            .controlSize(.small)
+        }
+
+        PanelSection("③ 隠し方") {
+            Row(hasText ? "文字以外" : "隠し方") {
                 Picker("", selection: $m.maskStyle) { ForEach(MaskStyle.allCases) { Text($0.label).tag($0) } }
                     .pickerStyle(.segmented).labelsHidden()
             }
-            if m.maskStyle == .fill || m.textMaskStyle == .fill {
+            if hasText {
+                Row("文字") {
+                    Picker("", selection: $m.textMaskStyle) { ForEach(MaskStyle.allCases) { Text($0.label).tag($0) } }
+                        .pickerStyle(.segmented).labelsHidden()
+                }
+            }
+            if usesFill {
                 Row("塗りの色") { ColorPicker("", selection: Binding(get: { m.maskColor.color }, set: { m.maskColor = RGBA($0) }), supportsOpacity: false).labelsHidden(); Spacer() }
             }
-            if m.maskStyle != .fill || m.textMaskStyle != .fill {
+            if usesCoarse {
                 Row("粗さ") {
                     Picker("", selection: $m.maskCoarse) { ForEach(MaskCoarse.allCases) { Text($0.label).tag($0) } }
                         .pickerStyle(.segmented).labelsHidden()
                 }
             }
-            WideButton("選択範囲をマスク", prominent: m.maskCandidates.isEmpty) { m.maskSelection() }.disabled(m.selection == nil)
+            if hasText { note("文字はモザイクやぼかしだと読み取られることがあるので、塗りつぶしがおすすめです。") }
+        }
 
-            Text("人や文字を選ぶ").font(.system(size: 11, weight: .semibold)).padding(.top, 6)
-            Toggle(isOn: $m.pickPeople) {
-                Label("人を隠す（クリックで選ぶ）", systemImage: "person.crop.rectangle").frame(maxWidth: .infinity)
-            }
-            .toggleStyle(.button).controlSize(.regular)
-            if m.pickPeople {
-                Picker("", selection: $m.pickMode) { ForEach(PickMode.allCases) { Text($0.label).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden()
-                if m.pickMode == .pick {
-                    Row("選ぶ形") {
-                        Picker("", selection: $m.pickShape) { ForEach(PickShape.allCases) { Text($0.label).tag($0) } }
-                            .pickerStyle(.segmented).labelsHidden()
-                    }
-                    note("写真の中の人をクリックすると、その人の形で選びます（赤く塗られた所）。選んだ人をもう一度クリックすると外れます。何人でも続けて選べます。")
-                } else {
-                    SliderRow("ブラシ", $m.brushSize, 4...300)
-                    note(m.pickMode == .add
-                         ? "なぞった所を隠す範囲に足します。選びもれた髪や手、持ち物などに。"
-                         : "なぞった所を隠す範囲から外します。人と一緒に選ばれた机や隣の人などに。")
-                }
-                Button("ひとつ戻す") { m.undoCandidates() }.controlSize(.small).disabled(m.candidateUndo.isEmpty)
-            }
-            WideButton("文字を探す") { m.findText() }.disabled(m.maskDetecting)
-            if m.maskDetecting {
-                HStack(spacing: 6) { ProgressView().controlSize(.small); note("探しています…") }
-            }
-            if !m.maskCandidates.isEmpty {
-                let on = m.maskCandidates.filter(\.on).count
-                note("候補 \(m.maskCandidates.count) か所のうち \(on) か所を隠します（赤い枠）。枠をクリックすると、隠す・隠さないが切り替わります。")
-                Row("文字は") {
-                    Picker("", selection: $m.textMaskStyle) { ForEach(MaskStyle.allCases) { Text($0.label).tag($0) } }
-                        .pickerStyle(.segmented).labelsHidden()
-                }
-                ButtonGrid(items: [("すべて選ぶ", { m.setAllCandidates(true) }), ("すべて外す", { m.setAllCandidates(false) })])
-                HStack(spacing: 6) {
-                    Button("候補を消す") { m.clearCandidates() }.controlSize(.small)
-                    Button { m.maskCandidatesNow() } label: { Text("まとめてマスク").frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent).disabled(on == 0)
-                }
+        PanelSection("④ 隠す") {
+            WideButton(on > 0 ? "選んだ \(on) か所を隠す" : "選んだ所を隠す", prominent: true) { m.maskCandidatesNow() }
+                .disabled(on == 0)
+            if m.selection != nil {
+                WideButton("範囲選択の中を隠す") { m.maskSelection() }
             }
             note("隠した所は画像そのものが書き換わり、書き出した画像や保存したファイルから元に戻すことはできません（⌘Z で取り消すことはできます）。下に重なった画像レイヤーも一緒に隠します。")
-            note("人や文字はこの Mac の中で探します。画像がどこかに送られることはありません。見落としもあるので、最後は目で確かめてください。文字はモザイクやぼかしだと読み取られることがあるので、塗りつぶしがおすすめです。")
+            note("人や文字はこの Mac の中で探します。画像がどこかに送られることはありません。見落としもあるので、最後は目で確かめてください。")
         }
     }
 }

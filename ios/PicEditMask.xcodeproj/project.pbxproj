@@ -8,11 +8,21 @@
 
 /* Begin PBXBuildFile section */
 		0A0000000000000000000008 /* PersonFinder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000007 /* PersonFinder.swift */; };
+		0A0000000000000000000014 /* SamSegmenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000013 /* SamSegmenter.swift */; };
+		0A000000000000000000001C /* ColorRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A000000000000000000001B /* ColorRegion.swift */; };
+		0A0000000000000000000016 /* SAM2_1SmallImageEncoderFLOAT16.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000015 /* SAM2_1SmallImageEncoderFLOAT16.mlpackage */; };
+		0A0000000000000000000018 /* SAM2_1SmallPromptEncoderFLOAT16.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000017 /* SAM2_1SmallPromptEncoderFLOAT16.mlpackage */; };
+		0A000000000000000000001A /* SAM2_1SmallMaskDecoderFLOAT16.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000019 /* SAM2_1SmallMaskDecoderFLOAT16.mlpackage */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		0A0000000000000000000004 /* PicEditMask.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PicEditMask.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A0000000000000000000007 /* PersonFinder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PersonFinder.swift; path = ../Sources/PicEdit/PersonFinder.swift; sourceTree = SOURCE_ROOT; };
+		0A0000000000000000000013 /* SamSegmenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SamSegmenter.swift; path = ../Sources/PicEdit/SamSegmenter.swift; sourceTree = SOURCE_ROOT; };
+		0A000000000000000000001B /* ColorRegion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ColorRegion.swift; path = ../Sources/PicEdit/ColorRegion.swift; sourceTree = SOURCE_ROOT; };
+		0A0000000000000000000015 /* SAM2_1SmallImageEncoderFLOAT16.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; name = SAM2_1SmallImageEncoderFLOAT16.mlpackage; path = ../Models/SAM2_1SmallImageEncoderFLOAT16.mlpackage; sourceTree = SOURCE_ROOT; };
+		0A0000000000000000000017 /* SAM2_1SmallPromptEncoderFLOAT16.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; name = SAM2_1SmallPromptEncoderFLOAT16.mlpackage; path = ../Models/SAM2_1SmallPromptEncoderFLOAT16.mlpackage; sourceTree = SOURCE_ROOT; };
+		0A0000000000000000000019 /* SAM2_1SmallMaskDecoderFLOAT16.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; name = SAM2_1SmallMaskDecoderFLOAT16.mlpackage; path = ../Models/SAM2_1SmallMaskDecoderFLOAT16.mlpackage; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -55,6 +65,11 @@
 			isa = PBXGroup;
 			children = (
 				0A0000000000000000000007 /* PersonFinder.swift */,
+				0A0000000000000000000013 /* SamSegmenter.swift */,
+				0A000000000000000000001B /* ColorRegion.swift */,
+				0A0000000000000000000015 /* SAM2_1SmallImageEncoderFLOAT16.mlpackage */,
+				0A0000000000000000000017 /* SAM2_1SmallPromptEncoderFLOAT16.mlpackage */,
+				0A0000000000000000000019 /* SAM2_1SmallMaskDecoderFLOAT16.mlpackage */,
 			);
 			name = Shared;
 			sourceTree = "<group>";
@@ -134,6 +149,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				0A0000000000000000000008 /* PersonFinder.swift in Sources */,
+				0A0000000000000000000014 /* SamSegmenter.swift in Sources */,
+				0A000000000000000000001C /* ColorRegion.swift in Sources */,
+				0A0000000000000000000016 /* SAM2_1SmallImageEncoderFLOAT16.mlpackage in Sources */,
+				0A0000000000000000000018 /* SAM2_1SmallPromptEncoderFLOAT16.mlpackage in Sources */,
+				0A000000000000000000001A /* SAM2_1SmallMaskDecoderFLOAT16.mlpackage in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -175,6 +195,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
+				COREML_CODEGEN_LANGUAGE = None;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PicEdit Mask";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
@@ -200,6 +221,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
+				COREML_CODEGEN_LANGUAGE = None;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PicEdit Mask";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
