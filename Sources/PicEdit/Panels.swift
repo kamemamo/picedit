@@ -330,9 +330,29 @@ struct MaskSection: View {
             }
             WideButton("選択範囲をマスク", prominent: m.maskCandidates.isEmpty) { m.maskSelection() }.disabled(m.selection == nil)
 
-            Text("自動で探す").font(.system(size: 11, weight: .semibold)).padding(.top, 6)
-            ButtonGrid(items: [("顔を探す", { m.findCandidates(faces: true) }), ("文字を探す", { m.findCandidates(faces: false) })],
-                       disabled: m.maskDetecting)
+            Text("人や文字を選ぶ").font(.system(size: 11, weight: .semibold)).padding(.top, 6)
+            Toggle(isOn: $m.pickPeople) {
+                Label("人を隠す（クリックで選ぶ）", systemImage: "person.crop.rectangle").frame(maxWidth: .infinity)
+            }
+            .toggleStyle(.button).controlSize(.regular)
+            if m.pickPeople {
+                Picker("", selection: $m.pickMode) { ForEach(PickMode.allCases) { Text($0.label).tag($0) } }
+                    .pickerStyle(.segmented).labelsHidden()
+                if m.pickMode == .pick {
+                    Row("選ぶ形") {
+                        Picker("", selection: $m.pickShape) { ForEach(PickShape.allCases) { Text($0.label).tag($0) } }
+                            .pickerStyle(.segmented).labelsHidden()
+                    }
+                    note("写真の中の人をクリックすると、その人の形で選びます（赤く塗られた所）。選んだ人をもう一度クリックすると外れます。何人でも続けて選べます。")
+                } else {
+                    SliderRow("ブラシ", $m.brushSize, 4...300)
+                    note(m.pickMode == .add
+                         ? "なぞった所を隠す範囲に足します。選びもれた髪や手、持ち物などに。"
+                         : "なぞった所を隠す範囲から外します。人と一緒に選ばれた机や隣の人などに。")
+                }
+                Button("ひとつ戻す") { m.undoCandidates() }.controlSize(.small).disabled(m.candidateUndo.isEmpty)
+            }
+            WideButton("文字を探す") { m.findText() }.disabled(m.maskDetecting)
             if m.maskDetecting {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); note("探しています…") }
             }
@@ -345,13 +365,13 @@ struct MaskSection: View {
                 }
                 ButtonGrid(items: [("すべて選ぶ", { m.setAllCandidates(true) }), ("すべて外す", { m.setAllCandidates(false) })])
                 HStack(spacing: 6) {
-                    Button("候補を消す") { m.maskCandidates = [] }.controlSize(.small)
+                    Button("候補を消す") { m.clearCandidates() }.controlSize(.small)
                     Button { m.maskCandidatesNow() } label: { Text("まとめてマスク").frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).disabled(on == 0)
                 }
             }
             note("隠した所は画像そのものが書き換わり、書き出した画像や保存したファイルから元に戻すことはできません（⌘Z で取り消すことはできます）。下に重なった画像レイヤーも一緒に隠します。")
-            note("顔や文字はこの Mac の中で探します。画像がどこかに送られることはありません。見落としもあるので、最後は目で確かめてください。文字はモザイクやぼかしだと読み取られることがあるので、塗りつぶしがおすすめです。")
+            note("人や文字はこの Mac の中で探します。画像がどこかに送られることはありません。見落としもあるので、最後は目で確かめてください。文字はモザイクやぼかしだと読み取られることがあるので、塗りつぶしがおすすめです。")
         }
     }
 }

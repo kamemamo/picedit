@@ -34,6 +34,7 @@ private enum DragMode {
     case cropMove(p0: CGPoint, r0: CGRect)
     case selNew(anchor: CGPoint)
     case selMove(p0: CGPoint, r0: CGRect)
+    case brush(last: CGPoint)
     case perspCorner(i: Int)
     case guideNew(a: CGPoint)
     case pointMove(i: Int)
@@ -235,6 +236,15 @@ final class CanvasNSView: NSView {
 
         // privacy-mask candidates: red = will be hidden, dashed = not
         if m.tool == .select, !m.maskCandidates.isEmpty { drawCandidates(ctx, m) }
+        if m.tool == .select, m.pickPeople, m.pickMode != .pick, let mp = mouse {
+            let d = CGFloat(m.brushSize)
+            let r = CGRect(x: mp.x - d / 2, y: mp.y - d / 2, width: d, height: d)
+            ctx.saveGState()
+            ctx.setLineWidth(1)
+            ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.7)); ctx.strokeEllipse(in: r.insetBy(dx: -1, dy: -1))
+            ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.95)); ctx.strokeEllipse(in: r)
+            ctx.restoreGState()
+        }
 
         // selection (marching ants)
         if let s = m.selection {
@@ -263,7 +273,15 @@ final class CanvasNSView: NSView {
         for c in m.maskCandidates {
             let r = CGRect(origin: m.toView(c.rect.origin), size: CGSize(width: c.rect.width * m.zoom, height: c.rect.height * m.zoom))
             ctx.saveGState()
-            if c.on {
+            if c.on, let shape = c.shape {
+                // the outline that will be hidden, and a thin box around it
+                ctx.saveGState()
+                ctx.translateBy(x: r.minX, y: r.maxY); ctx.scaleBy(x: 1, y: -1)
+                ctx.clip(to: CGRect(origin: .zero, size: r.size), mask: shape)
+                ctx.setFillColor(red.copy(alpha: 0.45)!); ctx.fill(CGRect(origin: .zero, size: r.size))
+                ctx.restoreGState()
+                ctx.setStrokeColor(red.copy(alpha: 0.8)!); ctx.setLineWidth(1); ctx.stroke(r)
+            } else if c.on {
                 ctx.setFillColor(red.copy(alpha: 0.28)!); ctx.fill(r)
                 ctx.setStrokeColor(red); ctx.setLineWidth(2); ctx.stroke(r)
             } else {
@@ -271,7 +289,7 @@ final class CanvasNSView: NSView {
                 ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.9)); ctx.setLineDash(phase: 0, lengths: [4, 3]); ctx.stroke(r)
             }
             ctx.restoreGState()
-            if c.on && (c.kind == .face || r.width > 60) {
+            if c.on && (c.kind == .person || r.width > 60) {
                 label(c.label, at: CGPoint(x: r.minX, y: r.minY > 26 ? r.minY - 24 : r.maxY + 4))
             }
         }
@@ -494,6 +512,9 @@ final class CanvasNSView: NSView {
                 m.crop = CGRect(origin: q, size: .zero)
                 drag = DragState(mode: .cropNew(anchor: q))
             }
+        case .select where m.pickPeople && m.pickMode != .pick:
+            m.beginBrush(at: p)
+            drag = DragState(mode: .brush(last: p))
         case .select:
             if let s = m.selection, s.path.contains(p) {
                 drag = DragState(mode: .selMove(p0: p, r0: s.rect))
@@ -616,6 +637,9 @@ final class CanvasNSView: NSView {
             if m.guides.indices.contains(i) { if end == 0 { m.guides[i].a = p } else { m.guides[i].b = p } }
         case let .perspMove(p0, c0):
             m.perspCorners = c0.map { CGPoint(x: $0.x + p.x - p0.x, y: $0.y + p.y - p0.y) }
+        case let .brush(last):
+            m.brush(from: last, to: p)
+            d.mode = .brush(last: p)
         case let .selMove(p0, r0):
             m.selection?.rect.origin = CGPoint(x: r0.minX + p.x - p0.x, y: r0.minY + p.y - p0.y)
         case let .cropMove(p0, r0):
@@ -639,7 +663,10 @@ final class CanvasNSView: NSView {
         case let .selNew(anchor):
             if let s = m.selection, s.rect.width < 2 || s.rect.height < 2 { m.selection = nil }
             // a click (no drag) on a found face / text turns it on or off
-            if m.selection == nil, !m.maskCandidates.isEmpty { _ = m.toggleCandidate(at: anchor) }
+            // or, with "人を隠す" on, picks the person clicked
+            if m.selection == nil, !m.toggleCandidate(at: anchor), m.pickPeople { m.pickPerson(at: anchor) }
+        case .brush:
+            m.endBrush()
         case .selMove:
             if let s = m.selection, s.rect.width < 2 || s.rect.height < 2 { m.selection = nil }
         case .guideNew:

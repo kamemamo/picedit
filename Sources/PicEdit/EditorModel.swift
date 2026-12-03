@@ -21,7 +21,7 @@ final class EditorModel: ObservableObject {
             if tool != .crop, crop != nil { crop = nil }
             if tool == .perspective, oldValue != .perspective { resetPersp() }
             if tool != .perspective { perspCorners = nil }
-            if tool != .select { maskCandidates = [] }
+            if tool != .select { maskCandidates = []; pickPeople = false }
         }
     }
     /// Perspective tool mode: "points" (four points → rectangle), "guides" (lines) or "corners" (distort).
@@ -56,6 +56,17 @@ final class EditorModel: ObservableObject {
     @Published var maskColor = RGBA.black
     /// Faces and text found by "顔を探す" / "文字を探す" (document coordinates).
     @Published var maskCandidates: [MaskCandidate] = []
+    /// "人を隠す": clicking a person on the canvas picks them (whole, or the head only).
+    @Published var pickPeople = false
+    @Published var pickShape: PickShape = .body
+    @Published var pickMode: PickMode = .pick
+    /// Brush diameter on screen (points).
+    @Published var brushSize = 40.0
+    /// Earlier states of the candidates, for "ひとつ戻す".
+    var candidateUndo: [[MaskCandidate]] = []
+    var brushContexts: [UUID: CGContext] = [:]
+    /// The picture as shown, for finding people and text (rebuilt when the content changes).
+    var searchCache: (version: Int, k: CGFloat, img: CGImage)?
     @Published var maskDetecting = false
     @Published var cropAspect = "0"
     @Published var zoom: CGFloat = 1
