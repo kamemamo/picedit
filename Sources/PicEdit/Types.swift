@@ -21,22 +21,22 @@ struct RGBA: Equatable, Hashable, Codable, CustomStringConvertible {
 }
 
 enum Tool: String, CaseIterable, Identifiable {
-    case move, select, crop, perspective, text, hand
+    case move, select, mask, crop, perspective, text, hand
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .move: "選択"; case .select: "範囲選択"; case .crop: "切り抜き"; case .perspective: "パース補正"
+        case .move: "選択"; case .select: "範囲選択"; case .mask: "マスク"; case .crop: "切り抜き"; case .perspective: "パース補正"
         case .text: "文字"; case .hand: "移動"
         }
     }
     var symbol: String {
         switch self {
-        case .move: "cursorarrow"; case .select: "rectangle.dashed"; case .crop: "crop"; case .perspective: "perspective"
+        case .move: "cursorarrow"; case .select: "rectangle.dashed"; case .mask: "eye.slash"; case .crop: "crop"; case .perspective: "perspective"
         case .text: "textformat"; case .hand: "hand.raised"
         }
     }
     var key: String {
-        switch self { case .move: "V"; case .select: "M"; case .crop: "C"; case .perspective: "P"; case .text: "T"; case .hand: "H" }
+        switch self { case .move: "V"; case .select: "M"; case .mask: "K"; case .crop: "C"; case .perspective: "P"; case .text: "T"; case .hand: "H" }
     }
 }
 

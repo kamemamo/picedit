@@ -21,7 +21,9 @@ final class EditorModel: ObservableObject {
             if tool != .crop, crop != nil { crop = nil }
             if tool == .perspective, oldValue != .perspective { resetPersp() }
             if tool != .perspective { perspCorners = nil }
-            if tool != .select { maskCandidates = []; pickPeople = false }
+            if tool != .mask { maskCandidates = []; candidateUndo = []; maskDraft = nil }
+            // the models take a few seconds to load: start when the mask tool is chosen, not at the first click
+            if tool == .mask, oldValue != .mask { Task.detached(priority: .utility) { PersonFinder.warmUp() } }
         }
     }
     /// Perspective tool mode: "points" (four points → rectangle), "guides" (lines) or "corners" (distort).
@@ -56,12 +58,20 @@ final class EditorModel: ObservableObject {
     @Published var maskColor = RGBA.black
     /// Faces and text found by "顔を探す" / "文字を探す" (document coordinates).
     @Published var maskCandidates: [MaskCandidate] = []
-    /// "人を隠す": clicking a person on the canvas picks them (whole, or the head only).
-    @Published var pickPeople = false
+    /// The rectangle being drawn with the mask tool's "四角で囲む" (document coordinates).
+    @Published var maskDraft: CGRect?
     @Published var pickShape: PickShape = .body
     @Published var pickMode: PickMode = .pick
     /// Brush diameter on screen (points).
     @Published var brushSize = 40.0
+    /// 「同じ色」: how far a colour may be from the one clicked (0…100), and whether only the parts
+    /// joined to the click are taken. Changing either picks the last colour again.
+    @Published var colorTolerance = 25.0 { didSet { if colorTolerance != oldValue { repickColor() } } }
+    @Published var colorContiguous = true { didSet { if colorContiguous != oldValue { repickColor() } } }
+    /// The last 「同じ色」 pick (which candidate, and where it was clicked), and whether the
+    /// settings changed while it was being worked out.
+    var colorPick: (id: UUID, at: CGPoint)?
+    var colorRepickPending = false
     /// Earlier states of the candidates, for "ひとつ戻す".
     var candidateUndo: [[MaskCandidate]] = []
     var brushContexts: [UUID: CGContext] = [:]

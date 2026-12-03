@@ -24,7 +24,8 @@ enum PersonFinder {
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
               let img = ctx.makeImage() else { return }
         let h = VNImageRequestHandler(cgImage: img, options: [:])
-        try? h.perform([VNGeneratePersonInstanceMaskRequest(), VNGenerateForegroundInstanceMaskRequest()])
+        try? h.perform([VNGeneratePersonInstanceMaskRequest(), VNGenerateForegroundInstanceMaskRequest(), VNDetectHumanBodyPoseRequest()])
+        SamSegmenter.shared?.warmUp()
     }
 
     static func clamp(_ v: CGFloat, _ a: CGFloat, _ b: CGFloat) -> CGFloat { min(b, max(a, v)) }
@@ -39,7 +40,9 @@ enum PersonFinder {
     /// person does not fit. With `head`, only the head (if a face is seen). `reach`: how far (pixels)
     /// from the point a person may be and still be taken, the nearest one first — a finger misses
     /// by more than a mouse. nil: nobody there.
-    static func person(at p: CGPoint, in img: CGImage, head: Bool, reach: CGFloat = 0) -> (PersonMask, Bool)? {
+    /// `tidy`: fill gaps along rows and columns, and add missing limbs from the body pose
+    /// (off only to compare with the plain outline).
+    static func person(at p: CGPoint, in img: CGImage, head: Bool, reach: CGFloat = 0, tidy: Bool = true) -> (PersonMask, Bool)? {
         let iw = CGFloat(img.width), ih = CGFloat(img.height)
         let full = CGRect(x: 0, y: 0, width: iw, height: ih)
         let S = min(iw, ih)
@@ -79,10 +82,26 @@ enum PersonFinder {
             if cut && !last { continue }
             // finer edges (hair, clothes) from the same cut-out as "lift subject" in Photos
             if let fine = subjectRefine(h, best.img, best.px, tw, th, b0) { best.img = fine.0; best.px = fine.1 }
+            if tidy {
+                // hands, feet or a head the outline missed, from where the body's joints are
+                // two people touching come out as one: keep the one whose body is at the point
+                let poses = bodyPoses(h, best.px, tw, th)
+                if poses.count > 1 { best.px = split(best.px, tw, th, poses, at: lp) }
+                if !head, let limbs = poseLimbs(best.px, tw, th, poses, at: lp) { best.px = limbs }
+                // no holes or notches inside the person: short gaps along each row and column are filled
+                best.px = scanFill(best.px, tw, th, maxGap: Int(max(4, b0.height * 0.035)))
+                if let g = gray(best.px, tw, th) { best.img = g }
+            }
             guard let b = bounds(best.px, tw, th) else { continue }
+            // Segment Anything, given the point and this person's box, outlines them far better
+            if !head, let sam = SamSegmenter.shared,
+               let m = samOutline(sam, img, at: nearestOn(best.px, tw, th, lp).map { CGPoint(x: $0.x + t.minX, y: $0.y + t.minY) } ?? p,
+                                  box: b.offsetBy(dx: t.minX, dy: t.minY), area: best.px.reduce(0) { $0 + ($1 > 127 ? 1 : 0) }) {
+                return (m, false)
+            }
 
             // grown a little so no edge of hair or clothes is left, with a soft 1-pixel edge
-            let grow = max(2, b.height * 0.008)
+            let grow = max(2, b.height * 0.005)
             let mask = CIImage(cgImage: best.img).clampedToExtent()
                 .applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": grow])
                 .applyingGaussianBlur(sigma: 0.7).cropped(to: CGRect(x: 0, y: 0, width: tw, height: th))
@@ -117,6 +136,54 @@ enum PersonFinder {
             return (PersonMask(rect: region.offsetBy(dx: t.minX, dy: t.minY), img: c, px: grayBytes(c)), false)
         }
         return nil
+    }
+
+    /// The white pixel of the mask nearest `p` (itself if white), within 15% of the picture.
+    static func nearestOn(_ px: [UInt8], _ w: Int, _ h: Int, _ p: CGPoint) -> CGPoint? {
+        let lx = Int(p.x), ly = Int(p.y)
+        if lx >= 0, lx < w, ly >= 0, ly < h, px[ly * w + lx] > 127 { return p }
+        let r = max(w, h) * 15 / 100
+        var best: (Int, Int, Int)?
+        for y in max(0, ly - r)..<max(0, min(h, ly + r + 1)) {
+            for x in max(0, lx - r)..<max(0, min(w, lx + r + 1)) where px[y * w + x] > 127 {
+                let d = (x - lx) * (x - lx) + (y - ly) * (y - ly)
+                if d < (best?.2 ?? .max) { best = (x, y, d) }
+            }
+        }
+        return best.map { CGPoint(x: $0.0, y: $0.1) }
+    }
+
+    /// The person at `p` outlined by Segment Anything, inside a square around their `box` (both in
+    /// pixels of `img`, y-down). `area`: the size of Vision's outline of them; an outline far smaller
+    /// (a shirt, not the person) or far larger (the people around too) is not taken. nil: none.
+    static func samOutline(_ sam: SamSegmenter, _ img: CGImage, at p: CGPoint, box: CGRect, area: Int) -> PersonMask? {
+        let iw = CGFloat(img.width), ih = CGFloat(img.height)
+        let side = min(min(iw, ih), max(box.width, box.height) * 1.25)
+        let crop = CGRect(x: clamp(box.midX - side / 2, 0, iw - side), y: clamp(box.midY - side / 2, 0, ih - side),
+                          width: side, height: side).integral.intersection(CGRect(x: 0, y: 0, width: iw, height: ih))
+        let cw = Int(crop.width), chh = Int(crop.height)
+        let lp = CGPoint(x: p.x - crop.minX, y: p.y - crop.minY)
+        // the box a little larger than Vision's, as Vision's outline often stops short of hats and shoes
+        let bx = box.offsetBy(dx: -crop.minX, dy: -crop.minY).insetBy(dx: -box.width * 0.04, dy: -box.height * 0.04)
+        let found = sam.masks(img, crop: crop, points: [(lp, 1), (CGPoint(x: bx.minX, y: bx.minY), 2), (CGPoint(x: bx.maxX, y: bx.maxY), 3)])
+        let lx = min(cw - 1, max(0, Int(lp.x))), ly = min(chh - 1, max(0, Int(lp.y)))
+        guard let pick = found.first(where: { m in
+            guard m.px[ly * cw + lx] > 127 else { return false }
+            let a = m.px.reduce(0) { $0 + ($1 > 127 ? 1 : 0) }
+            return a * 10 >= area * 4 && a * 10 <= area * 16
+        }) else { return nil }
+        // only the part joined to the point (SAM can leave a speck elsewhere)
+        let px = connected(pick.px, cw, chh, from: [.root: CGPoint(x: lx, y: ly)])
+        guard let b = bounds(px, cw, chh), let g0 = gray(px, cw, chh) else { return nil }
+        // grown a little so no edge of hair or clothes is left, with a soft 1-pixel edge
+        let grow = max(2, b.height * 0.005)
+        let full = CGRect(x: 0, y: 0, width: cw, height: chh)
+        guard let g = render(CIImage(cgImage: g0).clampedToExtent()
+            .applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": grow])
+            .applyingGaussianBlur(sigma: 0.7).cropped(to: full)) else { return nil }
+        let region = b.insetBy(dx: -grow - 2, dy: -grow - 2).intersection(full).integral
+        guard let c = g.cropping(to: region) else { return nil }
+        return PersonMask(rect: region.offsetBy(dx: crop.minX, dy: crop.minY), img: c, px: grayBytes(c))
     }
 
     /// The person's outline taken from the subject cut-out (much finer at the edges), within a little
@@ -154,6 +221,176 @@ enum PersonFinder {
         for j in 0..<n where (fg[j] > 127 && near[j] > 127) || core[j] > 127 { out[j] = 255 }
         guard let g = gray(out, w, hh) else { return nil }
         return (g, out)
+    }
+
+    /// The mask with gaps of up to `maxGap` pixels between two parts of it filled, along every row
+    /// and every column (a gap that reaches the edge of the person is not a gap: it stays open).
+    static func scanFill(_ px: [UInt8], _ w: Int, _ h: Int, maxGap: Int) -> [UInt8] {
+        var out = px
+        func fill(_ count: Int, _ len: Int, _ at: (Int, Int) -> Int) {
+            for line in 0..<count {
+                var last = -1                           // the last white pixel on this line
+                for i in 0..<len where px[at(line, i)] > 127 {
+                    if last >= 0, i - last > 1, i - last - 1 <= maxGap {
+                        for j in (last + 1)..<i { out[at(line, j)] = 255 }
+                    }
+                    last = i
+                }
+            }
+        }
+        fill(h, w) { y, x in y * w + x }                // rows
+        fill(w, h) { x, y in y * w + x }                // columns
+        return out
+    }
+
+    typealias Joints = [VNHumanBodyPoseObservation.JointName: CGPoint]
+
+    /// The bones of a body pose (joint to joint), for drawing limbs and telling people apart.
+    static let bones: [(VNHumanBodyPoseObservation.JointName, VNHumanBodyPoseObservation.JointName)] = [
+        (.nose, .neck), (.leftShoulder, .rightShoulder), (.neck, .root), (.leftHip, .rightHip),
+        (.leftShoulder, .leftHip), (.rightShoulder, .rightHip),
+        (.leftShoulder, .leftElbow), (.leftElbow, .leftWrist), (.rightShoulder, .rightElbow), (.rightElbow, .rightWrist),
+        (.leftHip, .leftKnee), (.leftKnee, .leftAnkle), (.rightHip, .rightKnee), (.rightKnee, .rightAnkle),
+    ]
+
+    /// The body poses standing on the mask (most of their joints on it), joints in pixels, y-down;
+    /// only joints Vision is fairly sure of.
+    static func bodyPoses(_ h: VNImageRequestHandler, _ px: [UInt8], _ w: Int, _ hh: Int) -> [Joints] {
+        let req = VNDetectHumanBodyPoseRequest()
+        try? h.perform([req])
+        func inside(_ q: CGPoint) -> Bool {
+            let x = Int(q.x), y = Int(q.y)
+            return x >= 0 && x < w && y >= 0 && y < hh && px[y * w + x] > 127
+        }
+        var out: [Joints] = []
+        for o in req.results ?? [] {
+            var js: Joints = [:]
+            for (k, v) in (try? o.recognizedPoints(.all)) ?? [:] where v.confidence > 0.3 {
+                js[k] = CGPoint(x: v.location.x * CGFloat(w), y: (1 - v.location.y) * CGFloat(hh))
+            }
+            let n = js.values.filter(inside).count
+            if n >= 4, n * 2 >= js.count { out.append(js) }
+        }
+        return out
+    }
+
+    /// A pose's bones as segments (a lone joint is a segment of length 0).
+    static func segments(_ js: Joints) -> [(CGPoint, CGPoint)] {
+        let segs = bones.compactMap { a, c -> (CGPoint, CGPoint)? in
+            guard let u = js[a], let v = js[c] else { return nil }
+            return (u, v)
+        }
+        return segs.isEmpty ? js.values.map { ($0, $0) } : segs
+    }
+
+    /// Squared distance from `p` to the nearest of the segments.
+    static func distance(_ p: CGPoint, _ segs: [(CGPoint, CGPoint)]) -> CGFloat {
+        var d = CGFloat.greatestFiniteMagnitude
+        for (u, v) in segs {
+            let dx = v.x - u.x, dy = v.y - u.y, l = dx * dx + dy * dy
+            let t = l > 0 ? max(0, min(1, ((p.x - u.x) * dx + (p.y - u.y) * dy) / l)) : 0
+            let ex = u.x + t * dx - p.x, ey = u.y + t * dy - p.y
+            d = min(d, ex * ex + ey * ey)
+        }
+        return d
+    }
+
+    /// The pose of the person at `p`: the one whose bones are nearest.
+    static func poseAt(_ p: CGPoint, _ poses: [Joints]) -> Joints? {
+        poses.min { distance(p, segments($0)) < distance(p, segments($1)) }
+    }
+
+    /// One outline holding several people: only the part nearer the bones of the person at `p`
+    /// than anyone else's.
+    static func split(_ px: [UInt8], _ w: Int, _ hh: Int, _ poses: [Joints], at p: CGPoint) -> [UInt8] {
+        guard let mine = poseAt(p, poses) else { return px }
+        let me = segments(mine), others = poses.filter { $0 != mine }.map(segments)
+        var out = px
+        for y in 0..<hh {
+            for x in 0..<w where px[y * w + x] > 127 {
+                let q = CGPoint(x: x, y: y)
+                let d = distance(q, me)
+                if others.contains(where: { distance(q, $0) < d }) { out[y * w + x] = 0 }
+            }
+        }
+        // a split can leave crumbs of the others: keep only what is joined to the person at `p`
+        return connected(out, w, hh, from: mine)
+    }
+
+    /// The white pixels joined to the pose's joints (4-way), the rest dropped.
+    static func connected(_ px: [UInt8], _ w: Int, _ hh: Int, from js: Joints) -> [UInt8] {
+        var out = [UInt8](repeating: 0, count: w * hh)
+        var stack: [Int] = []
+        for q in js.values {
+            let x = Int(q.x), y = Int(q.y)
+            if x >= 0, x < w, y >= 0, y < hh, px[y * w + x] > 127, out[y * w + x] == 0 { out[y * w + x] = 255; stack.append(y * w + x) }
+        }
+        if stack.isEmpty { return px }
+        while let j = stack.popLast() {
+            let x = j % w, y = j / w
+            for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] where nx >= 0 && nx < w && ny >= 0 && ny < hh {
+                let k = ny * w + nx
+                if px[k] > 127, out[k] == 0 { out[k] = 255; stack.append(k) }
+            }
+        }
+        return out
+    }
+
+    /// The person's limbs drawn from their body pose (joints joined by lines as thick as a limb),
+    /// added to the mask where they are near it. nil when no pose is found on this person.
+    static func poseLimbs(_ px: [UInt8], _ w: Int, _ hh: Int, _ poses: [Joints], at p: CGPoint) -> [UInt8]? {
+        typealias J = VNHumanBodyPoseObservation.JointName
+        guard let js = poseAt(p, poses), let b = bounds(px, w, hh) else { return nil }
+        guard let img = gray(px, w, hh) else { return nil }
+        let H = b.height
+        // two drawings: the body, which may only fill in gaps at the outline (it is often a little
+        // wider than the person), and the hands and feet past the wrists and ankles, which may
+        // reach out further, as the outline often stops short of them
+        func canvas() -> CGContext? {
+            guard let c = CGContext(data: nil, width: w, height: hh, bitsPerComponent: 8, bytesPerRow: w,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+            c.setFillColor(gray: 0, alpha: 1); c.fill(CGRect(x: 0, y: 0, width: w, height: hh))
+            c.translateBy(x: 0, y: CGFloat(hh)); c.scaleBy(x: 1, y: -1)   // draw y-down
+            c.setStrokeColor(gray: 1, alpha: 1); c.setFillColor(gray: 1, alpha: 1)
+            c.setLineCap(.round); c.setLineJoin(.round)
+            return c
+        }
+        guard let bodyCtx = canvas(), let endCtx = canvas() else { return nil }
+        func line(_ c: CGContext, _ p: CGPoint, _ q: CGPoint, _ width: CGFloat) {
+            c.setLineWidth(width); c.move(to: p); c.addLine(to: q); c.strokePath()
+        }
+        func bone(_ a: J, _ c: J, _ width: CGFloat) {
+            if let p = js[a], let q = js[c] { line(bodyCtx, p, q, width) }
+        }
+        /// from joint `c` on, along `a` → `c`, `by` of that length (a hand past the wrist, a foot past the ankle)
+        func end(_ a: J, _ c: J, _ by: CGFloat, _ width: CGFloat) {
+            guard let p = js[a], let q = js[c] else { return }
+            line(endCtx, q, CGPoint(x: q.x + (q.x - p.x) * by, y: q.y + (q.y - p.y) * by), width)
+        }
+        let arm = H * 0.035, leg = H * 0.05, body = H * 0.06
+        bone(.leftShoulder, .rightShoulder, body); bone(.leftHip, .rightHip, body); bone(.neck, .root, body)
+        bone(.leftShoulder, .leftHip, arm); bone(.rightShoulder, .rightHip, arm)
+        bone(.leftShoulder, .leftElbow, arm); bone(.rightShoulder, .rightElbow, arm)
+        bone(.leftElbow, .leftWrist, arm); bone(.rightElbow, .rightWrist, arm)
+        bone(.leftHip, .leftKnee, leg); bone(.rightHip, .rightKnee, leg)
+        bone(.leftKnee, .leftAnkle, leg * 0.8); bone(.rightKnee, .rightAnkle, leg * 0.8)
+        if let nose = js[.nose], let neck = js[.neck] {
+            let r = max(H * 0.03, hypot(nose.x - neck.x, nose.y - neck.y) * 0.55)
+            bodyCtx.fillEllipse(in: CGRect(x: nose.x - r, y: nose.y - r, width: r * 2, height: r * 2))
+        }
+        end(.leftElbow, .leftWrist, 0.3, arm); end(.rightElbow, .rightWrist, 0.3, arm)
+        end(.leftKnee, .leftAnkle, 0.12, leg * 0.8); end(.rightKnee, .rightAnkle, 0.12, leg * 0.8)
+        guard let b1 = bodyCtx.makeImage(), let b2 = endCtx.makeImage() else { return nil }
+        let bodyPx = grayBytes(b1), endPx = grayBytes(b2)
+        // only near the outline: a pose that is a little off must not paint the room
+        let full = CGRect(x: 0, y: 0, width: w, height: hh)
+        let base = CIImage(cgImage: img).clampedToExtent()
+        guard let n1 = render(base.applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": max(2, H * 0.012)]).cropped(to: full)),
+              let n2 = render(base.applyingFilter("CIMorphologyMaximum", parameters: ["inputRadius": H * 0.08]).cropped(to: full)) else { return nil }
+        let nearBody = grayBytes(n1), nearEnd = grayBytes(n2)
+        var out = px
+        for j in 0..<(w * hh) where (bodyPx[j] > 127 && nearBody[j] > 127) || (endPx[j] > 127 && nearEnd[j] > 127) { out[j] = 255 }
+        return out
     }
 
     static func gray(_ px: [UInt8], _ w: Int, _ h: Int) -> CGImage? {

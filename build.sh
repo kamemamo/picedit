@@ -31,6 +31,18 @@ if [[ ! -f build/AppIcon.icns || scripts/make_icon.swift -nt build/AppIcon.icns 
 fi
 cp build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
+# Segment Anything 2.1 Base+, for outlining the person you click (downloaded once, compiled once;
+# the iPhone app carries the smaller Small)
+scripts/fetch-models.sh baseplus
+mkdir -p build/models
+for pkg in Models/SAM2_1BasePlus*.mlpackage; do
+  out="build/models/$(basename "$pkg" .mlpackage).mlmodelc"
+  if [[ ! -d "$out" || "$pkg/Manifest.json" -nt "$out" ]]; then
+    rm -rf "$out"; xcrun coremlcompiler compile "$pkg" build/models >/dev/null
+  fi
+  cp -R "$out" "$APP/Contents/Resources/"
+done
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

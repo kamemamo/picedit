@@ -30,18 +30,25 @@ enum PickShape: String, CaseIterable, Identifiable {
     var label: String { self == .body ? "人全体" : "頭だけ" }
 }
 
-/// What a click or drag does while "人を隠す" is on.
+/// What a click or drag on the picture does with the mask tool.
 enum PickMode: String, CaseIterable, Identifiable {
-    case pick, add, erase
+    case pick, rect, color, add, erase
     var id: String { rawValue }
     var label: String {
-        switch self { case .pick: "人を選ぶ"; case .add: "ブラシで足す"; case .erase: "ブラシで消す" }
+        switch self { case .pick: "人"; case .rect: "四角"; case .color: "色"; case .add: "足す"; case .erase: "消す" }
     }
+    var help: String {
+        switch self { case .pick: "人をクリック"; case .rect: "四角で囲む"; case .color: "同じ色をクリック"; case .add: "ブラシで足す"; case .erase: "ブラシで消す" }
+    }
+    var symbol: String {
+        switch self { case .pick: "person"; case .rect: "rectangle.dashed"; case .color: "eyedropper"; case .add: "paintbrush.pointed"; case .erase: "eraser" }
+    }
+    var isBrush: Bool { self == .add || self == .erase }
 }
 
-/// Something to hide: a person picked by clicking, or a line of text "文字を探す" found.
+/// Something to hide: a person picked by clicking, an area drawn round, or a line of text "文字を探す" found.
 struct MaskCandidate: Identifiable, Equatable {
-    enum Kind { case person, text }
+    enum Kind { case person, area, color, text }
     var id = UUID()
     var rect: CGRect          // document pixels
     var kind: Kind
@@ -74,10 +81,10 @@ extension EditorModel {
     /// Hides the candidates that are turned on; faces with the chosen style, text with the text style.
     func maskCandidatesNow() {
         let on = maskCandidates.filter(\.on).compactMap(Self.tightened)
-        guard !on.isEmpty else { showToast("隠す候補がありません（枠をクリックで選べます）"); return }
+        guard !on.isEmpty else { showToast("隠すものが選ばれていません"); return }
         let regions = on.map { c in
             MaskRegion(rect: c.rect, path: c.shape == nil ? CGPath(rect: c.rect, transform: nil) : nil, shape: c.shape,
-                       style: c.kind == .person ? maskStyle : textMaskStyle)
+                       style: c.kind == .text ? textMaskStyle : maskStyle)
         }
         if applyMasks(regions) > 0 {
             maskCandidates = []; candidateUndo = []
@@ -281,8 +288,16 @@ extension EditorModel {
     // MARK: finding people and text
 
     func toggleCandidate(at p: CGPoint) -> Bool {
-        // smallest box under the point, so a word inside a bigger box can be picked (not the brush layer)
-        guard let i = maskCandidates.indices.filter({ !maskCandidates[$0].brush && maskCandidates[$0].rect.contains(p) })
+        // smallest box under the point, so a word inside a bigger box can be picked (not the brush layer);
+        // a person only where they are, not anywhere in their box (someone else may be there)
+        func under(_ c: MaskCandidate) -> Bool {
+            guard !c.brush, c.rect.contains(p) else { return false }
+            guard let s = c.shape else { return true }
+            let x = Int((p.x - c.rect.minX) / c.rect.width * CGFloat(s.width)), y = Int((p.y - c.rect.minY) / c.rect.height * CGFloat(s.height))
+            let px = PersonFinder.grayBytes(s)
+            return x >= 0 && x < s.width && y >= 0 && y < s.height && px[y * s.width + x] > 127
+        }
+        guard let i = maskCandidates.indices.filter({ under(maskCandidates[$0]) })
             .min(by: { maskCandidates[$0].rect.width * maskCandidates[$0].rect.height < maskCandidates[$1].rect.width * maskCandidates[$1].rect.height })
         else { return false }
         saveCandidates()
@@ -323,7 +338,56 @@ extension EditorModel {
         return (img, k)
     }
 
+    /// Adds the rectangle drawn with "四角で囲む" as something to hide.
+    func addArea(_ r: CGRect) {
+        saveCandidates()
+        maskCandidates.append(MaskCandidate(rect: r, kind: .area, label: "四角", on: true))
+    }
+
+    /// 「同じ色」: the parts like the colour at `p` (document) become a candidate.
+    /// With `replacing`, that candidate is worked out again (the settings changed) instead.
+    func pickColor(at p: CGPoint, replacing old: UUID? = nil) {
+        guard hasDoc else { return }
+        guard !maskDetecting else { if old != nil { colorRepickPending = true } else { showToast("探しています…") }; return }
+        guard let (img, k) = searchImage() else { return }
+        maskDetecting = true
+        let box = SendableImage(img), tol = colorTolerance, joined = colorContiguous
+        let pp = CGPoint(x: p.x * k, y: p.y * k)
+        Task.detached(priority: .userInitiated) {
+            var found: (rect: CGRect, shape: CGImage)?
+            let w = box.img.width, h = box.img.height
+            if let px = ColorRegion.mask(box.img, at: pp, tolerance: tol, contiguous: joined), let b = PersonFinder.bounds(px, w, h) {
+                let bx = Int(b.minX), by = Int(b.minY), bw = Int(b.width), bh = Int(b.height)
+                var part = [UInt8](repeating: 0, count: bw * bh)
+                for y in 0..<bh { for x in 0..<bw { part[y * bw + x] = px[(by + y) * w + bx + x] } }
+                if let s = PersonFinder.gray(part, bw, bh) { found = (b, s) }
+            }
+            let result = found.map { SendableShape(rect: $0.rect, img: $0.shape) }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.maskDetecting = false
+                let i = old.flatMap { id in self.maskCandidates.firstIndex { $0.id == id } }
+                if let f = result {
+                    let r = CGRect(x: f.rect.minX / k, y: f.rect.minY / k, width: f.rect.width / k, height: f.rect.height / k)
+                    let c = MaskCandidate(rect: r, kind: .color, label: "同じ色", on: true, shape: f.img)
+                    if let i { self.maskCandidates[i] = c } else if old == nil { self.saveCandidates(); self.maskCandidates.append(c) }
+                    if old == nil || i != nil { self.colorPick = (c.id, p) }
+                } else if old == nil {
+                    self.showToast("同じ色の所が見つかりませんでした")
+                }
+                if self.colorRepickPending { self.colorRepickPending = false; self.repickColor() }
+            }
+        }
+    }
+
+    /// The settings of 「同じ色」 changed: the last pick is worked out again with them.
+    func repickColor() {
+        guard tool == .mask, let c = colorPick, maskCandidates.contains(where: { $0.id == c.id }) else { return }
+        pickColor(at: c.at, replacing: c.id)
+    }
+
     /// "人を隠す": the person at `p` (document) becomes a candidate, in their own outline.
+
     func pickPerson(at p: CGPoint) {
         guard hasDoc else { return }
         guard !maskDetecting else { showToast("探しています…"); return }
@@ -337,7 +401,7 @@ extension EditorModel {
                 guard let self else { return }
                 self.maskDetecting = false
                 guard let (m, gotHead) = found else {
-                    self.showToast("ここに人は見つかりませんでした（範囲選択で囲んで隠すこともできます）"); return
+                    self.showToast("ここに人は見つかりませんでした（「四角」で囲んで隠すこともできます）"); return
                 }
                 let r = CGRect(x: m.rect.minX / k, y: m.rect.minY / k, width: m.rect.width / k, height: m.rect.height / k)
                 self.saveCandidates()
@@ -388,4 +452,9 @@ extension EditorModel {
 private struct SendableImage: @unchecked Sendable {
     let img: CGImage
     init(_ img: CGImage) { self.img = img }
+}
+
+private struct SendableShape: @unchecked Sendable {
+    let rect: CGRect
+    let img: CGImage
 }
