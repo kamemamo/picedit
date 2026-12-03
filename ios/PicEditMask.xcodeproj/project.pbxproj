@@ -10,6 +10,8 @@
 		0A0000000000000000000008 /* PersonFinder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000007 /* PersonFinder.swift */; };
 		0A0000000000000000000014 /* SamSegmenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000013 /* SamSegmenter.swift */; };
 		0A000000000000000000001C /* ColorRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A000000000000000000001B /* ColorRegion.swift */; };
+		0A000000000000000000001E /* THIRD-PARTY-NOTICES.txt in Resources */ = {isa = PBXBuildFile; fileRef = 0A000000000000000000001D /* THIRD-PARTY-NOTICES.txt */; };
+		0A0000000000000000000020 /* Apache-2.0.txt in Resources */ = {isa = PBXBuildFile; fileRef = 0A000000000000000000001F /* Apache-2.0.txt */; };
 		0A0000000000000000000016 /* SAM2_1SmallImageEncoderFLOAT16.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000015 /* SAM2_1SmallImageEncoderFLOAT16.mlpackage */; };
 		0A0000000000000000000018 /* SAM2_1SmallPromptEncoderFLOAT16.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000017 /* SAM2_1SmallPromptEncoderFLOAT16.mlpackage */; };
 		0A000000000000000000001A /* SAM2_1SmallMaskDecoderFLOAT16.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000019 /* SAM2_1SmallMaskDecoderFLOAT16.mlpackage */; };
@@ -20,6 +22,8 @@
 		0A0000000000000000000007 /* PersonFinder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PersonFinder.swift; path = ../Sources/PicEdit/PersonFinder.swift; sourceTree = SOURCE_ROOT; };
 		0A0000000000000000000013 /* SamSegmenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SamSegmenter.swift; path = ../Sources/PicEdit/SamSegmenter.swift; sourceTree = SOURCE_ROOT; };
 		0A000000000000000000001B /* ColorRegion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ColorRegion.swift; path = ../Sources/PicEdit/ColorRegion.swift; sourceTree = SOURCE_ROOT; };
+		0A000000000000000000001D /* THIRD-PARTY-NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "THIRD-PARTY-NOTICES.txt"; path = "../THIRD-PARTY-NOTICES.txt"; sourceTree = SOURCE_ROOT; };
+		0A000000000000000000001F /* Apache-2.0.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Apache-2.0.txt"; path = "../LICENSES/Apache-2.0.txt"; sourceTree = SOURCE_ROOT; };
 		0A0000000000000000000015 /* SAM2_1SmallImageEncoderFLOAT16.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; name = SAM2_1SmallImageEncoderFLOAT16.mlpackage; path = ../Models/SAM2_1SmallImageEncoderFLOAT16.mlpackage; sourceTree = SOURCE_ROOT; };
 		0A0000000000000000000017 /* SAM2_1SmallPromptEncoderFLOAT16.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; name = SAM2_1SmallPromptEncoderFLOAT16.mlpackage; path = ../Models/SAM2_1SmallPromptEncoderFLOAT16.mlpackage; sourceTree = SOURCE_ROOT; };
 		0A0000000000000000000019 /* SAM2_1SmallMaskDecoderFLOAT16.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; name = SAM2_1SmallMaskDecoderFLOAT16.mlpackage; path = ../Models/SAM2_1SmallMaskDecoderFLOAT16.mlpackage; sourceTree = SOURCE_ROOT; };
@@ -67,6 +71,8 @@
 				0A0000000000000000000007 /* PersonFinder.swift */,
 				0A0000000000000000000013 /* SamSegmenter.swift */,
 				0A000000000000000000001B /* ColorRegion.swift */,
+				0A000000000000000000001D /* THIRD-PARTY-NOTICES.txt */,
+				0A000000000000000000001F /* Apache-2.0.txt */,
 				0A0000000000000000000015 /* SAM2_1SmallImageEncoderFLOAT16.mlpackage */,
 				0A0000000000000000000017 /* SAM2_1SmallPromptEncoderFLOAT16.mlpackage */,
 				0A0000000000000000000019 /* SAM2_1SmallMaskDecoderFLOAT16.mlpackage */,
@@ -138,6 +144,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0A000000000000000000001E /* THIRD-PARTY-NOTICES.txt in Resources */,
+				0A0000000000000000000020 /* Apache-2.0.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

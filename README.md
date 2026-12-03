@@ -55,4 +55,4 @@ iPhone 版 PicEdit Mask（`ios/`）は、先に `scripts/fetch-models.sh small` 
 
 [MIT License](LICENSE)。色の処理は [RawLab](https://github.com/kamemamo/rawlab)（MIT License）から移植しています。
 
-人の輪郭を取るのに、Meta の [SAM 2.1](https://github.com/facebookresearch/sam2) を Apple が Core ML に変換した [apple/coreml-sam2.1-baseplus](https://huggingface.co/apple/coreml-sam2.1-baseplus)（Mac 版）と [apple/coreml-sam2.1-small](https://huggingface.co/apple/coreml-sam2.1-small)（iPhone 版）（Apache License 2.0）をアプリに同梱しています。
+人の輪郭を取るのに、Meta の [SAM 2.1](https://github.com/facebookresearch/sam2) を Apple が Core ML に変換した [apple/coreml-sam2.1-baseplus](https://huggingface.co/apple/coreml-sam2.1-baseplus)（Mac 版）と [apple/coreml-sam2.1-small](https://huggingface.co/apple/coreml-sam2.1-small)（iPhone 版）（Apache License 2.0）をアプリに同梱しています。表示は [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)、ライセンスの全文は [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt) にあり、アプリにも入っています（Mac 版は「PicEdit について」、iPhone 版は右上の ⓘ で見られます）。
