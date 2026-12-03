@@ -43,6 +43,21 @@ for pkg in Models/SAM2_1BasePlus*.mlpackage; do
   cp -R "$out" "$APP/Contents/Resources/"
 done
 
+# licences: the files themselves, and Credits.html, which the standard About window shows
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp THIRD-PARTY-NOTICES.txt LICENSES/Apache-2.0.txt "$APP/Contents/Resources/"
+esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' "$1"; }
+{
+  echo '<html><head><meta charset="utf-8"></head><body style="font: 11px -apple-system; text-align: left">'
+  echo '<pre style="font: 10px Menlo; white-space: pre-wrap">'
+  esc THIRD-PARTY-NOTICES.txt
+  echo; echo '----- PicEdit (MIT License) -----'; echo
+  esc LICENSE
+  echo; echo '----- Apache License 2.0 -----'
+  esc LICENSES/Apache-2.0.txt
+  echo '</pre></body></html>'
+} > "$APP/Contents/Resources/Credits.html"
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

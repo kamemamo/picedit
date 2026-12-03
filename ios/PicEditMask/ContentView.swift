@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var stroke: [CGPoint] = []           // the stroke being drawn, photo pixels
     @State private var pinching = false                  // two fingers down: no painting
     @State private var dragging = false
+    @State private var showAbout = false
 
     /// What a finger on the photo does.
     enum Mode: String, CaseIterable {
@@ -56,6 +57,9 @@ struct ContentView: View {
                         Label("写真を選ぶ", systemImage: "photo.on.rectangle")
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showAbout = true } label: { Label("このアプリについて", systemImage: "info.circle") }
+                }
                 if doc.image != nil {
                     ToolbarItemGroup(placement: .bottomBar) {
                         Button { doc.undo() } label: { Label("ひとつ戻す", systemImage: "arrow.uturn.backward") }
@@ -72,6 +76,7 @@ struct ContentView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showAbout) { AboutView() }
             .onChange(of: pick) { _, item in
                 guard let item else { return }
                 Task {
@@ -240,3 +245,33 @@ struct ContentView: View {
     }
 }
 
+
+/// The app's version and the licences of what it carries (SAM 2.1, Apache 2.0).
+struct AboutView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    private func text(_ name: String) -> String {
+        Bundle.main.url(forResource: name, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+                    Text("PicEdit Mask \(v)").font(.headline)
+                    Text("写真の中の人や物を、その形で黒く塗りつぶします。写真を調べるのは iPhone の中だけで、写真はどこにも送られません。")
+                        .font(.subheadline)
+                    Text(text("THIRD-PARTY-NOTICES")).font(.footnote)
+                    Divider()
+                    Text(text("Apache-2.0")).font(.system(size: 11, design: .monospaced))
+                }
+                .padding()
+                .textSelection(.enabled)
+            }
+            .navigationTitle("このアプリについて")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { dismiss() } } }
+        }
+    }
+}
