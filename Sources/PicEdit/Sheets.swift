@@ -17,12 +17,19 @@ struct NewDocSheet: View {
         ("1280x720", "YouTube サムネ 1280×720"), ("2480x3508", "A4 縦 (300dpi)"), ("800x600", "800×600"),
     ]
 
+    /// Size of the picture on the clipboard, when there is one.
+    @State private var clip: (w: Int, h: Int)?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("新規キャンバス").font(.headline)
             Form {
-                Picker("プリセット", selection: $preset) { ForEach(presets, id: \.0) { Text($0.1).tag($0.0) } }
+                Picker("プリセット", selection: $preset) {
+                    if let clip { Text("クリップボードの画像 \(String(clip.w))×\(String(clip.h))").tag("clip") }
+                    ForEach(presets, id: \.0) { Text($0.1).tag($0.0) }
+                }
                     .onChange(of: preset) { _, v in
+                        if v == "clip", let clip { w = Double(clip.w); h = Double(clip.h); return }
                         let p = v.split(separator: "x").compactMap { Double($0) }
                         if p.count == 2 { w = p[0]; h = p[1] }
                     }
@@ -41,6 +48,7 @@ struct NewDocSheet: View {
         }
         .padding(20)
         .frame(width: 400)
+        .onAppear { clip = m.clipboardImage().map { ($0.img.width, $0.img.height) } }
     }
 
     private func create() {

@@ -39,6 +39,7 @@ struct EditorCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("新規キャンバス…") { app.newCanvas(preferred: m) }.keyboardShortcut("n")
+            Button("クリップボードから新規") { app.newFromClipboard(preferred: m) }.keyboardShortcut("n", modifiers: [.command, .option])
             Button("開く…") { app.openPanel(preferred: m) }.keyboardShortcut("o")
             Menu("最近使った書類") {
                 ForEach(app.recentFiles, id: \.self) { url in
@@ -218,6 +219,8 @@ struct EmptyState: View {
                 // same order as the toolbar: new, then open
                 Button { m.showNew = true } label: { Label("新規キャンバス", systemImage: "doc.badge.plus") }
                     .controlSize(.large)
+                Button { AppState.shared.newFromClipboard(preferred: m) } label: { Label("クリップボードから", systemImage: "doc.on.clipboard") }
+                    .controlSize(.large).help("クリップボードの画像の大きさで新規 (⌥⌘N)")
                 Button { AppState.shared.openPanel(preferred: m) } label: { Label("開く", systemImage: "folder") }
                     .buttonStyle(.borderedProminent).controlSize(.large)
             }

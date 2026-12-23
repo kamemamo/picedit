@@ -625,6 +625,15 @@ final class EditorModel: ObservableObject {
         AppState.shared.addRecent(url)
     }
 
+    /// ⌥⌘N: this (empty) window becomes a document of the picture's size, with the picture in it.
+    func newDoc(from c: ClipboardImage) {
+        newDoc(w: c.img.width, h: c.img.height, bg: nil)
+        // the picture is the first step (no undo back to a blank canvas); unsaved, as it may be nowhere else
+        history = []; hIndex = -1
+        addImage(c.img, name: c.name ?? "貼り付け画像", original: c.original)
+        showToast("クリップボードの画像で新規を作りました（\(c.img.width)×\(c.img.height)）")
+    }
+
     /// Dropped files: images become layers of this document (or open here when the window is empty);
     /// .picedit files open in their own window.
     func load(urls: [URL]) {

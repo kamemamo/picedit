@@ -29,7 +29,7 @@ final class AppState: ObservableObject {
     // MARK: windows
 
     /// What a newly opened window should do first.
-    enum Request { case open(URL), newCanvas }
+    enum Request { case open(URL), newCanvas, clipboard(ClipboardImage) }
 
     private var pending: [UUID: Request] = [:]
     /// Files asked for before any window was ready (launch from Finder / command line).
@@ -63,6 +63,7 @@ final class AppState: ObservableObject {
             switch r {
             case .open(let url): m.openFile(url)
             case .newCanvas: m.showNew = true
+            case .clipboard(let c): m.newDoc(from: c)
             }
         }
         if !queued.isEmpty {
@@ -99,6 +100,14 @@ final class AppState: ObservableObject {
     /// New canvas: in this window while it is empty, otherwise in a new window.
     func newCanvas(preferred: EditorModel? = nil) {
         if let m = preferred ?? focused, !m.hasDoc { m.showNew = true } else { newWindow(.newCanvas) }
+    }
+
+    /// New document of the clipboard picture's size, with the picture in it: in this window while it is empty,
+    /// otherwise in a new one.
+    func newFromClipboard(preferred: EditorModel? = nil) {
+        guard let m = preferred ?? focused ?? liveModels.last else { return }
+        guard let c = m.clipboardImage() else { m.showToast("クリップボードに画像がありません"); return }
+        if !m.hasDoc { m.newDoc(from: c) } else { newWindow(.clipboard(c)) }
     }
 
     private func newWindow(_ r: Request) {
