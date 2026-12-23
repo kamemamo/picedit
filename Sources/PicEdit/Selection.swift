@@ -98,16 +98,37 @@ extension EditorModel {
         if toast { showToast("選択範囲を消去しました") }
     }
 
+    /// The picture data on the pasteboard (not files), at its full pixel size.
+    private func imageData(on pb: NSPasteboard) -> CGImage? {
+        for t in [NSPasteboard.PasteboardType.png, .tiff] {
+            if let d = pb.data(forType: t), let img = decodeImage(d) { return img }
+        }
+        guard let ns = NSImage(pasteboard: pb), let cg = ns.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return R.normalize(cg)
+    }
+
+    /// The picture on the clipboard: copied image data, or the first image file copied in the Finder.
+    func clipboardImage() -> ClipboardImage? {
+        let pb = ClipOrigin.pasteboard
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            // files: never fall through to the data, which would be the file's icon
+            for u in urls {
+                if let data = try? Data(contentsOf: u, options: .mappedIfSafe), let img = decodeImage(data) {
+                    return ClipboardImage(img: img, name: u.deletingPathExtension().lastPathComponent, original: Data(data))
+                }
+            }
+            return nil
+        }
+        return imageData(on: pb).map { ClipboardImage(img: $0, name: nil, original: nil) }
+    }
+
     /// ⌘V: pastes an image as a new layer — at the place it was copied from when it came from PicEdit.
     func pasteFromClipboard() {
         let pb = ClipOrigin.pasteboard
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             load(urls: urls); return
         }
-        var img: CGImage?
-        if let d = pb.data(forType: .png) { img = decodeImage(d) }
-        if img == nil, let ns = NSImage(pasteboard: pb), let cg = ns.cgImage(forProposedRect: nil, context: nil, hints: nil) { img = R.normalize(cg) }
-        guard let img else { showToast("クリップボードに画像がありません"); return }
+        guard let img = imageData(on: pb) else { showToast("クリップボードに画像がありません"); return }
         let ours = pb.changeCount == ClipOrigin.changeCount && hasDoc
         addImage(img, name: "貼り付け画像")
         if ours, let i = activeIndex {
@@ -119,4 +140,12 @@ extension EditorModel {
         if tool == .select { tool = .move }   // ready to move what was pasted
         showToast("新しいレイヤーに貼り付けました")
     }
+}
+
+/// A picture taken from the clipboard, for a new document.
+struct ClipboardImage {
+    let img: CGImage
+    /// The file's name and data, when a file was copied.
+    let name: String?
+    let original: Data?
 }
